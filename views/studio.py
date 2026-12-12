@@ -1,4 +1,4 @@
-"""Workspace 1 — Faculty Quiz Studio (Generate, Validate, Inspect & Export)."""
+"""Workspace 1 — Generate / Faculty Quiz Studio."""
 
 from __future__ import annotations
 
@@ -26,15 +26,15 @@ from styles import (
 
 STUDIO_PRESETS: dict[str, str] = {
     "Python Basics": "Functions, Scope & Lists",
-    "SQL Fundamentals": "Joins, GROUP BY & ACID",
-    "Data Structures": "Trees, Heaps & Hash Tables",
+    "SQL Fundamentals": "Joins, Aggregates & Constraints",
+    "Data Structures": "Heaps, Hashing & Graph Traversal",
     "Operating Systems": "Processes, Deadlocks & Virtual Memory",
     "LLM Fundamentals": "Attention, RAG & Structured Output",
 }
 
 
 def _apply_studio_preset() -> None:
-    """Fill Studio Subject and Topic when a quick-fill preset pill is picked."""
+    """Fill Subject and Topic only when the user explicitly selects a preset pill."""
     picked = st.session_state.get("studio_preset_pills")
     if picked and picked in STUDIO_PRESETS:
         st.session_state["subject"] = picked
@@ -56,7 +56,7 @@ def _keep_valid_difficulty() -> None:
 
 
 def _launch_quiz_in_arena(quiz_id: int) -> None:
-    """Switch cleanly into Student Arena with the newly generated quiz preloaded."""
+    """Switch cleanly into Student Arena with the saved quiz ID preselected."""
     answers_store = st.session_state.setdefault("answers", {})
     answers_store[quiz_id] = {}
     for key in [k for k in st.session_state.keys() if str(k).startswith(f"arena_radio_{quiz_id}_")]:
@@ -80,10 +80,10 @@ def _effective_force_mock() -> bool:
 
 
 def _run_generation(req: QuizRequest, *, force_mock: bool) -> None:
-    """Execute quiz generation, persist to SQLite, and store result in session state."""
+    """Execute quiz generation, persist once to SQLite, and store result in session state."""
     st.session_state["studio_error"] = None
     try:
-        with st.spinner("Synthesizing conceptual MCQs & validating Pydantic v2 contract..."):
+        with st.spinner("Generating structured MCQs & validating Pydantic v2 schema..."):
             result = generate_quiz(req, force_mock=force_mock)
             quiz_id = db.save_quiz(result.payload, result)
         st.session_state["studio_result"] = result
@@ -110,7 +110,7 @@ def _run_generation(req: QuizRequest, *, force_mock: bool) -> None:
 
 
 def _switch_to_mock_and_retry() -> None:
-    """Flip sidebar Mock Mode toggle before widget instantiation and queue retry."""
+    """Flip Mock Mode state cleanly before sidebar instantiation and queue retry."""
     st.session_state["use_mock_mode"] = True
     st.session_state["sidebar_live_toggle"] = False
     studio_err = st.session_state.get("studio_error")
@@ -120,13 +120,13 @@ def _switch_to_mock_and_retry() -> None:
 
 
 def _render_empty_state() -> None:
-    """Render a designed onboarding state before the first quiz generation."""
+    """Render an onboarding card pointing to the inputs above before first generation."""
     with st.container(border=True):
         st.markdown(
             render_alert(
                 "info",
-                "Studio Ready — Design Your First Assessment",
-                "Pick a quick-fill subject preset above or enter any university subject and topic to generate a schema-validated MCQ quiz.",
+                "Ready to Build — Configure Above",
+                "Select a quick-fill preset or enter your Subject, Topic, Difficulty, and Question Count in the form above, then press Generate Structured Quiz.",
             ),
             unsafe_allow_html=True,
         )
@@ -136,19 +136,19 @@ def _render_empty_state() -> None:
                     render_kpi_card(
                         "Step 01 · Configure",
                         "5–10 MCQs",
-                        hint="Easy recall or Medium scenario tracing",
+                        hint="Choose subject, topic & Easy or Medium",
                         accent="indigo",
                     ),
                     render_kpi_card(
                         "Step 02 · Validate",
                         "Pydantic v2",
-                        hint="Strict JSON contract + automatic retry",
+                        hint="Strict JSON contract + 1-shot repair",
                         accent="mint",
                     ),
                     render_kpi_card(
                         "Step 03 · Launch",
-                        "SQLite Sync",
-                        hint="Saved to `quiz_app.db` & ready for students",
+                        "SQLite Save",
+                        hint="Review answer key, export JSON, or launch",
                         accent="amber",
                     ),
                 ]
@@ -157,8 +157,26 @@ def _render_empty_state() -> None:
         )
 
 
+def _engine_caption(force_mock: bool) -> str:
+    """Return a concise secret-free explanation of the active generation engine."""
+    if not config.has_live_llm():
+        return (
+            "Active engine: MOCK MODE (Demo-Safe) — configure LLM_API_KEY in project root "
+            "`.env` (copied from `.env.example`) to enable Live LLM."
+        )
+    if force_mock:
+        return (
+            "Active engine: MOCK MODE (Demo-Safe) — Live LLM key detected in `.env`; toggle "
+            "Live LLM Mode in sidebar Demo & engine controls when ready."
+        )
+    return (
+        f"Active engine: LIVE LLM ({config.get_llm_model()}) — pressing Generate calls your "
+        "configured endpoint, validates via Pydantic v2, and saves to SQLite."
+    )
+
+
 def render() -> None:
-    """Render Workspace 1 (Generate Studio)."""
+    """Render Workspace 1 (Generate / Faculty Quiz Studio)."""
     pending_retry = st.session_state.pop("_pending_mock_retry", None)
     if pending_retry is not None:
         try:
@@ -173,7 +191,7 @@ def render() -> None:
 
     force_mock = _effective_force_mock()
     mode_pill = (
-        render_status_pill("MOCK MODE", kind="mock")
+        render_status_pill("MOCK MODE (Demo-Safe)", kind="mock")
         if force_mock
         else render_status_pill("LIVE LLM", kind="live")
     )
@@ -181,8 +199,8 @@ def render() -> None:
 
     st.markdown(
         render_page_header(
-            title="Faculty Quiz Studio",
-            subtitle="Generate schema-validated undergraduate MCQs saved directly to SQLite.",
+            title="Create a quiz",
+            subtitle="Build a structured, validated quiz for classroom revision.",
             eyebrow="GENERATE STUDIO",
             pills_html=f"{mode_pill} {valid_pill}",
         ),
@@ -193,6 +211,7 @@ def render() -> None:
         st.session_state["difficulty"] = st.session_state.get("_prev_difficulty", "Easy")
 
     with st.container(border=True):
+        st.caption(_engine_caption(force_mock))
         st.pills(
             "Quick-Fill Subject Presets",
             options=list(STUDIO_PRESETS.keys()),
@@ -200,7 +219,7 @@ def render() -> None:
             key="studio_preset_pills",
             on_change=_apply_studio_preset,
         )
-        col_left, col_right = st.columns([1.35, 1.0], gap="large")
+        col_left, col_right = st.columns([1.4, 1.0], gap="large")
         with col_left:
             subject = st.text_input(
                 "Subject",
@@ -225,7 +244,9 @@ def render() -> None:
                 max_value=10,
                 key="num_questions",
             )
-            st.caption("Strict contract: 2–60 char subject, 2–100 char topic, 5–10 MCQs.")
+            st.caption(
+                "Validates 2–60 char subject, 2–100 char topic, and 5–10 MCQs before calling the engine or saving to SQLite."
+            )
 
         generate_clicked = st.button(
             "Generate Structured Quiz",
@@ -284,16 +305,20 @@ def render() -> None:
     st.markdown("### Generated Assessment Preview")
 
     res_mode_pill = (
-        render_status_pill("MOCK MODE", kind="mock")
+        render_status_pill("MOCK MODE (Demo-Safe)", kind="mock")
         if result.mode == "MOCK_MODE"
         else render_status_pill("LIVE LLM", kind="live")
     )
     res_valid_pill = render_status_pill("Pydantic v2 Validated ✓", kind="valid")
     res_latency_pill = render_status_pill(f"{result.latency_ms:.1f} ms", kind="info")
     res_saved_pill = render_status_pill(f"Saved · Quiz #{quiz_id}", kind="live")
+    safe_model = config.redact_secret(result.model_used).strip()
+    pill_parts = [res_mode_pill, res_valid_pill, res_latency_pill, res_saved_pill]
+    if safe_model:
+        pill_parts.append(render_status_pill(f"Model: {safe_model}", kind="info"))
+
     st.markdown(
-        f'<div class="oa-pill-row" style="margin-bottom:12px;">'
-        f"{res_mode_pill} {res_valid_pill} {res_latency_pill} {res_saved_pill}</div>",
+        f'<div class="oa-pill-row" style="margin-bottom:12px;">{" ".join(pill_parts)}</div>',
         unsafe_allow_html=True,
     )
 
@@ -306,7 +331,7 @@ def render() -> None:
     act_c1, act_c2 = st.columns([1.2, 1.0], gap="medium")
     with act_c1:
         st.button(
-            "Launch This Quiz →",
+            "Launch this quiz",
             type="primary",
             key="launch_quiz_btn",
             width="stretch",
@@ -324,19 +349,40 @@ def render() -> None:
         )
 
     show_answer = st.toggle(
-        "Faculty Answer Key",
+        "Faculty answer key",
         value=False,
         key="faculty_answer_key",
     )
 
     with st.expander("Pydantic JSON & Validation Inspector", expanded=False):
         st.markdown(
+            render_alert(
+                "warn",
+                "Untrusted Model Output Notice",
+                "Raw model output is treated as untrusted text. Below is the sanitized, Pydantic v2–validated QuizPayload persisted to SQLite.",
+            ),
+            unsafe_allow_html=True,
+        )
+        engine_label = "Mock Mode" if result.mode == "MOCK_MODE" else "Live LLM"
+        st.markdown(
             render_kpi_grid(
                 [
-                    render_kpi_card("Status", result.validation_status, accent="mint"),
-                    render_kpi_card("Attempts", str(result.attempts), hint=f"Model: `{result.model_used}`", accent="indigo"),
-                    render_kpi_card("Repaired", "Yes" if result.repaired else "No", accent="amber" if result.repaired else "slate"),
-                ]
+                    render_kpi_card("Validation", result.validation_status, accent="mint"),
+                    render_kpi_card(
+                        "Engine & Latency",
+                        engine_label,
+                        hint=f"{result.latency_ms:.1f} ms"
+                        + (f" · `{safe_model}`" if safe_model else ""),
+                        accent="live" if result.mode == "LIVE_LLM" else "amber",
+                    ),
+                    render_kpi_card("Attempts", str(result.attempts), accent="indigo"),
+                    render_kpi_card(
+                        "Repaired",
+                        "Yes" if result.repaired else "No",
+                        accent="amber" if result.repaired else "slate",
+                    ),
+                ],
+                cols=4,
             ),
             unsafe_allow_html=True,
         )
