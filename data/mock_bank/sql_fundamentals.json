@@ -1,0 +1,253 @@
+{
+  "subject": "SQL Fundamentals",
+  "aliases": [
+    "sql",
+    "structured query language",
+    "databases",
+    "relational databases"
+  ],
+  "Easy": [
+    {
+      "question_text": "Which SQL clause filters rows BEFORE any `GROUP BY` grouping is computed?",
+      "option_a": "WHERE",
+      "option_b": "HAVING",
+      "option_c": "ORDER BY",
+      "option_d": "LIMIT",
+      "correct_option": "A",
+      "explanation": "`WHERE` filters individual table rows before grouping occurs, whereas `HAVING` filters grouped aggregates afterward.",
+      "tags": ["select", "where", "filtering"]
+    },
+    {
+      "question_text": "Which clause restricts the maximum number of rows returned by a `SELECT` query?",
+      "option_a": "ORDER BY",
+      "option_b": "LIMIT",
+      "option_c": "GROUP BY",
+      "option_d": "DISTINCT",
+      "correct_option": "B",
+      "explanation": "`LIMIT n` caps the output result set to at most `n` rows after sorting (`ORDER BY`) is applied.",
+      "tags": ["order by", "limit", "select"]
+    },
+    {
+      "question_text": "How do you correctly match rows where the `email` column has no value in SQL?",
+      "option_a": "WHERE email = NULL",
+      "option_b": "WHERE email == NULL",
+      "option_c": "WHERE email IS NULL",
+      "option_d": "WHERE email IN (NULL)",
+      "correct_option": "C",
+      "explanation": "In SQL three-valued logic, comparisons like `= NULL` evaluate to `UNKNOWN`; `IS NULL` is required to match missing values.",
+      "tags": ["null handling", "where"]
+    },
+    {
+      "question_text": "Which SQL constraint ensures every value in a column uniquely identifies a row and cannot be NULL?",
+      "option_a": "FOREIGN KEY",
+      "option_b": "CHECK",
+      "option_c": "DEFAULT",
+      "option_d": "PRIMARY KEY",
+      "correct_option": "D",
+      "explanation": "A `PRIMARY KEY` enforces both entity uniqueness and `NOT NULL` across the key column or composite key.",
+      "tags": ["keys", "constraints", "schema"]
+    },
+    {
+      "question_text": "Which join returns all rows from the left table and matching rows from the right table, using NULLs when no match exists?",
+      "option_a": "LEFT JOIN",
+      "option_b": "INNER JOIN",
+      "option_c": "CROSS JOIN",
+      "option_d": "NATURAL INNER JOIN",
+      "correct_option": "A",
+      "explanation": "`LEFT JOIN` (left outer join) retains every row from the left table even when no matching row exists on the right.",
+      "tags": ["joins", "queries"]
+    },
+    {
+      "question_text": "Which SQL aggregate function returns the total number of rows in a group, including rows with NULL values?",
+      "option_a": "SUM(*)",
+      "option_b": "COUNT(*)",
+      "option_c": "AVG(*)",
+      "option_d": "TOTAL(col)",
+      "correct_option": "B",
+      "explanation": "`COUNT(*)` counts every row in the group regardless of NULLs, whereas `COUNT(col)` ignores rows where `col` is NULL.",
+      "tags": ["aggregates", "group by", "null handling"]
+    },
+    {
+      "question_text": "Which SQL statement belongs to DDL (Data Definition Language) rather than DML?",
+      "option_a": "INSERT INTO",
+      "option_b": "UPDATE",
+      "option_c": "CREATE TABLE",
+      "option_d": "DELETE FROM",
+      "correct_option": "C",
+      "explanation": "DDL statements such as `CREATE TABLE` and `ALTER TABLE` define database structure, whereas `INSERT`, `UPDATE`, and `DELETE` are DML.",
+      "tags": ["ddl", "dml", "schema"]
+    },
+    {
+      "question_text": "Which keyword sorts query output rows from highest `grade` to lowest?",
+      "option_a": "SORT BY grade DESC",
+      "option_b": "GROUP BY grade DESC",
+      "option_c": "ORDER BY grade ASC",
+      "option_d": "ORDER BY grade DESC",
+      "correct_option": "D",
+      "explanation": "`ORDER BY column DESC` sorts rows in descending order, while `ASC` sorts ascending.",
+      "tags": ["order by", "select"]
+    },
+    {
+      "question_text": "What is the primary goal of database normalization (1NF, 2NF, 3NF)?",
+      "option_a": "Reduce data redundancy and prevent insert, update, and delete anomalies",
+      "option_b": "Encrypt every column using asymmetric keys",
+      "option_c": "Store all attributes in a single flat spreadsheet table",
+      "option_d": "Eliminate all foreign key relationships between tables",
+      "correct_option": "A",
+      "explanation": "Normalization organizes attributes into well-structured tables tied by keys so facts are stored once without update anomalies.",
+      "tags": ["normalisation", "keys", "design"]
+    },
+    {
+      "question_text": "What does creating an index on a frequently queried column primarily improve?",
+      "option_a": "Compression ratio of binary BLOB fields",
+      "option_b": "Read lookup and range-scan speed for `WHERE` and `JOIN` predicates",
+      "option_c": "Automatic repair of corrupt disk sectors",
+      "option_d": "Elimination of primary keys from parent tables",
+      "correct_option": "B",
+      "explanation": "Indexes (typically B-Trees) let the query engine locate matching rows in O(log n) steps instead of scanning every row.",
+      "tags": ["indexes", "performance", "where"]
+    },
+    {
+      "question_text": "Which SQL command adds new rows of data into an existing table?",
+      "option_a": "ALTER TABLE",
+      "option_b": "CREATE ROW",
+      "option_c": "INSERT INTO",
+      "option_d": "MERGE SCHEMA",
+      "correct_option": "C",
+      "explanation": "`INSERT INTO table (cols) VALUES (...)` is the standard DML command to insert new rows.",
+      "tags": ["dml", "ddl"]
+    },
+    {
+      "question_text": "In SQL, what is a subquery?",
+      "option_a": "A background job that backs up logs nightly",
+      "option_b": "A syntax error caused by nested parentheses",
+      "option_c": "A command that drops temporary indexes",
+      "option_d": "A `SELECT` query nested inside another SQL statement such as `WHERE` or `FROM`",
+      "correct_option": "D",
+      "explanation": "A subquery is an inner query embedded within an outer `SELECT`, `INSERT`, `UPDATE`, or `DELETE` statement.",
+      "tags": ["subqueries", "select"]
+    }
+  ],
+  "Medium": [
+    {
+      "question_text": "In `SELECT dept, COUNT(*) FROM emp WHERE active = 1 GROUP BY dept HAVING COUNT(*) >= 4 ORDER BY COUNT(*) DESC LIMIT 3;`, which clause runs first logically?",
+      "option_a": "FROM emp",
+      "option_b": "SELECT dept, COUNT(*)",
+      "option_c": "WHERE active = 1",
+      "option_d": "HAVING COUNT(*) >= 4",
+      "correct_option": "A",
+      "explanation": "Logical SQL query evaluation starts with `FROM` (and joins), then `WHERE`, `GROUP BY`, `HAVING`, `SELECT`, `ORDER BY`, and finally `LIMIT`.",
+      "tags": ["select", "group by", "having"]
+    },
+    {
+      "question_text": "If you add `AND orders.status = 'paid'` to the `WHERE` clause of `customers LEFT JOIN orders ON ...`, what happens to customers with zero orders?",
+      "option_a": "They remain in the result with NULLs for order columns",
+      "option_b": "They are filtered out because `NULL = 'paid'` is not true, turning it into an effective INNER JOIN",
+      "option_c": "SQL automatically converts their `status` to `'paid'`",
+      "option_d": "The database raises a foreign key constraint violation",
+      "correct_option": "B",
+      "explanation": "Placing a right-table filter in `WHERE` discards NULL-padded unmatched rows unless the condition is placed inside the `ON` clause.",
+      "tags": ["joins", "null handling", "where"]
+    },
+    {
+      "question_text": "A table `Enrollments(student_id, course_id, student_name)` has composite PK `(student_id, course_id)`. Why does it violate Second Normal Form (2NF)?",
+      "option_a": "It lacks an auto-increment integer column",
+      "option_b": "Strings cannot appear in normalized tables",
+      "option_c": "`student_name` depends only on `student_id`, a proper subset of the composite primary key",
+      "option_d": "Composite primary keys are invalid in relational databases",
+      "correct_option": "C",
+      "explanation": "2NF requires every non-key attribute to depend on the whole candidate key, eliminating partial dependencies like `student_id -> student_name`.",
+      "tags": ["normalisation", "keys", "design"]
+    },
+    {
+      "question_text": "What is the key difference between a correlated subquery and a non-correlated subquery?",
+      "option_a": "Correlated subqueries can only appear inside `ORDER BY`",
+      "option_b": "Non-correlated subqueries cannot return multiple rows with `IN`",
+      "option_c": "Correlated subqueries automatically create persistent database views",
+      "option_d": "A correlated subquery references columns from the outer query and is evaluated per outer candidate row",
+      "correct_option": "D",
+      "explanation": "Because a correlated subquery depends on the outer row's values, it cannot be computed once independently without rewriting (e.g., to a join).",
+      "tags": ["subqueries", "joins"]
+    },
+    {
+      "question_text": "Why does creating too many B-Tree indexes on a table slow down bulk `INSERT` and `UPDATE` workloads?",
+      "option_a": "Every modified row requires updating and rebalancing each affected index structure as well",
+      "option_b": "Indexes disable `WHERE` clause filtering during writes",
+      "option_c": "SQL forces transactions to drop and rebuild the table on every insert",
+      "option_d": "B-Tree indexes store duplicate copies of every unrelated table",
+      "correct_option": "A",
+      "explanation": "Indexes accelerate reads at the expense of write amplification, since every index referencing changed columns must stay synchronized.",
+      "tags": ["indexes", "dml", "performance"]
+    },
+    {
+      "question_text": "In ACID transactions, what does **Atomicity** guarantee if a failure occurs halfway through transferring funds between two rows?",
+      "option_a": "The two updates run simultaneously on separate CPU threads",
+      "option_b": "Either both updates commit cleanly or both roll back so partial changes never persist",
+      "option_c": "The database automatically retries the SQL statement in a background queue",
+      "option_d": "Read queries bypass locking and read uncommitted partial values",
+      "correct_option": "B",
+      "explanation": "Atomicity treats the transaction as an indivisible all-or-nothing unit, rolling back partial modifications on error or crash.",
+      "tags": ["transactions", "acid"]
+    },
+    {
+      "question_text": "What happens when a parent row in `quizzes` is deleted if `questions.quiz_id` uses `REFERENCES quizzes(quiz_id) ON DELETE CASCADE`?",
+      "option_a": "SQLite sets `questions.quiz_id` to NULL",
+      "option_b": "The deletion fails if any questions exist for that quiz",
+      "option_c": "All child rows in `questions` referencing that `quiz_id` are automatically deleted",
+      "option_d": "The `quizzes` table is dropped from the database",
+      "correct_option": "C",
+      "explanation": "`ON DELETE CASCADE` propagates parent deletion automatically to matching child records, preserving referential integrity.",
+      "tags": ["keys", "constraints", "ddl"]
+    },
+    {
+      "question_text": "Why does `SELECT * FROM users WHERE age != 30;` exclude rows where `age` is `NULL`?",
+      "option_a": "NULL is automatically cast to 30 before comparison",
+      "option_b": "Inequality operators trigger syntax errors on nullable columns",
+      "option_c": "`!=` only compares string values in SQL",
+      "option_d": "`NULL != 30` evaluates to `UNKNOWN`, and `WHERE` keeps only rows where the predicate evaluates to `TRUE`",
+      "correct_option": "D",
+      "explanation": "Any arithmetic or comparison with `NULL` yields `UNKNOWN`; you must explicitly include `OR age IS NULL` if NULL rows should match.",
+      "tags": ["null handling", "where"]
+    },
+    {
+      "question_text": "When is `HAVING` required instead of `WHERE` in an analytical query?",
+      "option_a": "When filtering groups based on an aggregate condition such as `AVG(score) > 80`",
+      "option_b": "When filtering raw rows by a single indexed column such as `student_id = 5`",
+      "option_c": "When sorting rows in descending order with `LIMIT 10`",
+      "option_d": "When renaming columns using `AS` aliases in a simple `SELECT`",
+      "correct_option": "A",
+      "explanation": "Aggregate functions are not yet computed during the `WHERE` phase, so post-grouping predicates on aggregates belong in `HAVING`.",
+      "tags": ["aggregates", "group by", "having"]
+    },
+    {
+      "question_text": "How does `TRUNCATE TABLE logs` (or `DELETE FROM logs`) differ fundamentally from `DROP TABLE logs`?",
+      "option_a": "`DROP TABLE` keeps indexes intact while deleting rows",
+      "option_b": "`TRUNCATE`/`DELETE` removes rows while keeping the table schema intact; `DROP TABLE` deletes the table definition too",
+      "option_c": "`DROP TABLE` is a DML operation that ignores foreign keys",
+      "option_d": "Both remove only rows matching a `WHERE` filter",
+      "correct_option": "B",
+      "explanation": "`DELETE`/`TRUNCATE` empties table data while preserving columns and constraints, whereas `DROP TABLE` (DDL) destroys the relation itself.",
+      "tags": ["ddl", "dml"]
+    },
+    {
+      "question_text": "In `SELECT score, COUNT(*) FROM attempts GROUP BY score ORDER BY COUNT(*) DESC LIMIT 1 OFFSET 1;`, what does the query return?",
+      "option_a": "The highest score value in the table",
+      "option_b": "All scores that appear exactly once",
+      "option_c": "The second-most frequent score and its frequency",
+      "option_d": "The average score across all attempts",
+      "correct_option": "C",
+      "explanation": "Grouping by `score` and sorting by `COUNT(*) DESC` ranks scores by frequency; `LIMIT 1 OFFSET 1` skips the top row and returns the second.",
+      "tags": ["order by", "limit", "aggregates"]
+    },
+    {
+      "question_text": "In ACID transactions, what does **Isolation** prevent between two concurrent transactions updating the same inventory row?",
+      "option_a": "Syntax errors in prepared SQL statements",
+      "option_b": "Foreign key cascade deletes on parent rows",
+      "option_c": "Writing any committed state to non-volatile storage",
+      "option_d": "Dirty reads and race-induced anomalies where concurrent transactions observe inconsistent intermediate states",
+      "correct_option": "D",
+      "explanation": "Isolation controls how concurrent transactions perceive each other's uncommitted or interleaved changes to avoid anomalies like dirty reads.",
+      "tags": ["transactions", "acid"]
+    }
+  ]
+}

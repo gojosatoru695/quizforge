@@ -1,0 +1,253 @@
+{
+  "subject": "LLM Fundamentals",
+  "aliases": [
+    "llm",
+    "llms",
+    "large language models",
+    "generative ai"
+  ],
+  "Easy": [
+    {
+      "question_text": "What is a 'token' in a Large Language Model?",
+      "option_a": "A subword, word, or punctuation unit mapped to an integer ID by the tokenizer",
+      "option_b": "A cryptographic bearer key stored inside `.env`",
+      "option_c": "A physical GPU tensor core",
+      "option_d": "An HTTP response header returned by the API",
+      "correct_option": "A",
+      "explanation": "Tokenizers split raw text into subword vocabulary units called tokens (e.g., via Byte-Pair Encoding) before feeding integer IDs into the model.",
+      "tags": ["tokens", "prompting"]
+    },
+    {
+      "question_text": "What do dense text embeddings represent in modern LLM pipelines?",
+      "option_a": "Compressed ZIP archives of Markdown files",
+      "option_b": "Fixed-length numerical vectors capturing semantic similarity between texts",
+      "option_c": "Exact regex rules for SQL query parsing",
+      "option_d": "Randomly assigned database primary keys",
+      "correct_option": "B",
+      "explanation": "Embedding models map text into continuous vector spaces where conceptually related passages sit close together by cosine similarity.",
+      "tags": ["embeddings", "rag"]
+    },
+    {
+      "question_text": "Which neural architecture using self-attention forms the foundation of modern LLMs?",
+      "option_a": "Convolutional Neural Network (CNN)",
+      "option_b": "K-Nearest Neighbors (KNN)",
+      "option_c": "Transformer",
+      "option_d": "Support Vector Machine (SVM)",
+      "correct_option": "C",
+      "explanation": "The Transformer architecture replaces sequential recurrence with parallel multi-head self-attention to model long-range token dependencies.",
+      "tags": ["transformer", "attention"]
+    },
+    {
+      "question_text": "What does an LLM's 'context window' define?",
+      "option_a": "The wall-clock HTTP timeout in seconds",
+      "option_b": "The total number of API users allowed per minute",
+      "option_c": "The pixel resolution of browser screenshots",
+      "option_d": "The maximum combined input plus output tokens processed in one request",
+      "correct_option": "D",
+      "explanation": "Context length bounds total prompt tokens and generated completion tokens that attention layers can attend to at once.",
+      "tags": ["context window", "tokens"]
+    },
+    {
+      "question_text": "What happens when you lower an LLM's sampling `temperature` close to `0.0`?",
+      "option_a": "Generation becomes more deterministic and strongly favors highest-probability tokens",
+      "option_b": "The model invents more creative metaphors and random words",
+      "option_c": "The context window automatically doubles in size",
+      "option_d": "Token costs double per API request",
+      "correct_option": "A",
+      "explanation": "Low temperature sharpens the next-token probability distribution, reducing randomness and favoring the most likely continuation.",
+      "tags": ["temperature", "top-p"]
+    },
+    {
+      "question_text": "How does few-shot prompting differ from zero-shot prompting?",
+      "option_a": "Few-shot prompting updates model weights using backpropagation",
+      "option_b": "Few-shot prompting includes worked input-output examples inside the prompt",
+      "option_c": "Zero-shot prompting cannot use system messages",
+      "option_d": "Few-shot prompting disables tokenization completely",
+      "correct_option": "B",
+      "explanation": "Few-shot prompting steers output style and format through in-context examples without modifying model weights.",
+      "tags": ["prompting", "structured output"]
+    },
+    {
+      "question_text": "What is an LLM 'hallucination'?",
+      "option_a": "An HTTP 429 rate-limit error from the API server",
+      "option_b": "Truncating whitespace at the start of a JSON string",
+      "option_c": "Generating fluent, confident text containing fabricated facts or non-existent citations",
+      "option_d": "Splitting rare words into multiple subword tokens",
+      "correct_option": "C",
+      "explanation": "Because LLMs predict plausible token sequences rather than querying verified truth tables, they can produce convincing inaccuracies.",
+      "tags": ["hallucination", "evaluation"]
+    },
+    {
+      "question_text": "What problem does Retrieval-Augmented Generation (RAG) primarily solve?",
+      "option_a": "Reducing Python package download speeds",
+      "option_b": "Eliminating the need for prompt templates",
+      "option_c": "Converting JSON schemas into binary SQLite pages",
+      "option_d": "Grounding LLM responses in up-to-date or private retrieved documents to curb hallucinations",
+      "correct_option": "D",
+      "explanation": "RAG retrieves relevant external passages at query time and supplies them in-context so the model answers from grounded evidence.",
+      "tags": ["rag", "embeddings", "hallucination"]
+    },
+    {
+      "question_text": "When is prompt engineering usually preferred FIRST over fine-tuning a model?",
+      "option_a": "When adapting behavior quickly using instructions, few-shot examples, or RAG without training data or GPU pipelines",
+      "option_b": "When replacing the tokenizer vocabulary with binary audio samples",
+      "option_c": "When permanently embedding confidential passwords inside model weights",
+      "option_d": "When the model has zero context window capacity",
+      "correct_option": "A",
+      "explanation": "Prompting and RAG iterate rapidly at low cost and keep knowledge updatable, whereas fine-tuning requires curated datasets and training runs.",
+      "tags": ["fine-tuning", "prompting", "rag"]
+    },
+    {
+      "question_text": "What is the role of automated LLM evaluation (evals) in production AI apps?",
+      "option_a": "Encrypting API keys inside `.gitignore`",
+      "option_b": "Measuring accuracy, schema compliance, and regressions systematically across test cases",
+      "option_c": "Increasing random sampling noise on production prompts",
+      "option_d": "Deleting old SQLite rows automatically",
+      "correct_option": "B",
+      "explanation": "Structured eval suites verify prompt or model changes quantitatively instead of relying on ad-hoc manual checks.",
+      "tags": ["evaluation", "guardrails"]
+    },
+    {
+      "question_text": "What are LLM guardrails in an application architecture?",
+      "option_a": "GPU cooling fans inside cloud data centers",
+      "option_b": "CSS hover animations around chat buttons",
+      "option_c": "Input and output checks enforcing safety, prompt-injection boundaries, and format rules",
+      "option_d": "Unvalidated raw text printed straight into HTML",
+      "correct_option": "C",
+      "explanation": "Guardrails isolate untrusted inputs, filter unsafe content, and validate schemas before outputs reach users or databases.",
+      "tags": ["guardrails", "structured output"]
+    },
+    {
+      "question_text": "Why do applications validate LLM structured JSON outputs with a library like Pydantic v2?",
+      "option_a": "To guarantee zero network latency on API calls",
+      "option_b": "To bypass API authentication keys completely",
+      "option_c": "To convert strings into 1-bit weights",
+      "option_d": "To verify exact field names, value types, bounds, and enums before trusting the output",
+      "correct_option": "D",
+      "explanation": "Schema validation treats LLM text as untrusted data and catches missing fields, invalid choices, or wrong list lengths deterministically.",
+      "tags": ["structured output", "guardrails", "evaluation"]
+    }
+  ],
+  "Medium": [
+    {
+      "question_text": "Why does standard full self-attention scale quadratically `O(N^2)` in compute and memory with sequence length `N`?",
+      "option_a": "Each of the `N` query tokens attends to all `N` key tokens, forming an `N x N` attention score matrix",
+      "option_b": "Tokenizers re-read the entire string `N` times during preprocessing",
+      "option_c": "JSON parsers execute nested loops over model weights",
+      "option_d": "API gateways resend prompts `N` times per request",
+      "correct_option": "A",
+      "explanation": "Computing pairwise `Q K^T` similarity scores across all `N` positions makes long contexts expensive unless specialized kernels or sparse patterns are used.",
+      "tags": ["transformer", "attention", "context window"]
+    },
+    {
+      "question_text": "How does `top_p` (nucleus sampling) differ from greedy decoding (`temperature = 0`)?",
+      "option_a": "Top-p truncates the input prompt to `p` characters",
+      "option_b": "Top-p samples from the smallest top-ranked token subset whose cumulative probability reaches `p`",
+      "option_c": "Top-p forces the model to emit exactly `p` sentences",
+      "option_d": "Top-p disables the system prompt during generation",
+      "correct_option": "B",
+      "explanation": "Nucleus sampling dynamically adapts candidate breadth—narrow on high-confidence tokens and wider when multiple completions are plausible.",
+      "tags": ["temperature", "top-p"]
+    },
+    {
+      "question_text": "What performance problem does KV (Key-Value) caching solve during autoregressive token generation?",
+      "option_a": "It avoids storing model weights in GPU memory",
+      "option_b": "It converts embeddings into ASCII integers",
+      "option_c": "It reuses past Key and Value projections so step `t` only computes new projections for the latest token",
+      "option_d": "It eliminates the need for positional encodings",
+      "correct_option": "C",
+      "explanation": "Without a KV cache, generating each new token would recompute attention Keys and Values for the entire preceding prompt repeatedly.",
+      "tags": ["transformer", "attention", "tokens"]
+    },
+    {
+      "question_text": "Why do Transformer models add Positional Encodings or RoPE to token representations?",
+      "option_a": "To enforce uppercase formatting on JSON keys",
+      "option_b": "To compress embeddings into 8-byte hashes",
+      "option_c": "To block SQL injection inside prompts",
+      "option_d": "Self-attention is permutation-equivariant and otherwise lacks any notion of token order",
+      "correct_option": "D",
+      "explanation": "Without positional signals, self-attention treats input tokens like an unordered set rather than an ordered sequence.",
+      "tags": ["transformer", "attention", "embeddings"]
+    },
+    {
+      "question_text": "What gap remains when enabling an API's JSON mode (`response_format={'type': 'json_object'}`) WITHOUT Pydantic validation?",
+      "option_a": "JSON mode guarantees valid JSON syntax, NOT adherence to your required keys, enums, string lengths, or list sizes",
+      "option_b": "JSON mode cannot serialize nested lists or objects",
+      "option_c": "JSON mode automatically sets `temperature = 2.0`",
+      "option_d": "JSON mode blocks all system instructions",
+      "correct_option": "A",
+      "explanation": "Syntactically valid JSON can still contain 'E' instead of 'A-D' or duplicate distractors, making strict post-parse validation essential.",
+      "tags": ["structured output", "guardrails"]
+    },
+    {
+      "question_text": "In a RAG system, what happens if document chunks are too small vs. too large?",
+      "option_a": "Embeddings require every chunk to be exactly 64 characters",
+      "option_b": "Small chunks lose surrounding context; oversized chunks dilute embedding precision and bloat the context window",
+      "option_c": "Large chunks cause cosine similarity to exceed 10.0",
+      "option_d": "Small chunks cannot be stored in UTF-8 databases",
+      "correct_option": "B",
+      "explanation": "Effective RAG chunking balances focused vector retrieval similarity with enough surrounding evidence for accurate synthesis.",
+      "tags": ["rag", "embeddings", "context window"]
+    },
+    {
+      "question_text": "How should an application defend against prompt injection hidden inside user-supplied fields like `topic`?",
+      "option_a": "Concatenate `topic` directly inside `SYSTEM_PROMPT` without delimiters",
+      "option_b": "Lower sampling temperature to 0.01",
+      "option_c": "Wrap `topic` inside explicit untrusted-data delimiters, instruct the model to ignore instructions inside them, and validate outputs",
+      "option_d": "Trust any JSON keys returned even if they omit required fields",
+      "correct_option": "C",
+      "explanation": "Delimiter isolation combined with explicit system prioritization and strict Pydantic validation limits injection impact.",
+      "tags": ["guardrails", "prompting", "structured output"]
+    },
+    {
+      "question_text": "Why does feeding the exact Pydantic `ValidationError` back into a single repair prompt outperform blindly repeating the original prompt?",
+      "option_a": "Repair prompts automatically retrain the model's weights on the server",
+      "option_b": "Repeating the original prompt never incurs API token charges",
+      "option_c": "Validation errors disable JSON parsing on the client",
+      "option_d": "Pinpointing the exact failing fields (e.g., duplicate options or bad enum) lets the model target the defect directly",
+      "correct_option": "D",
+      "explanation": "Explicit field-level error diagnostics give the model actionable constraints to repair broken JSON in one corrective pass.",
+      "tags": ["structured output", "prompting", "evaluation"]
+    },
+    {
+      "question_text": "When is fine-tuning genuinely warranted over zero/few-shot prompting or RAG?",
+      "option_a": "When teaching a specialized compact domain style, tone, or tight task mapping consistently across thousands of examples",
+      "option_b": "When facts change hourly and need live citation lookups",
+      "option_c": "When an app only needs 5–10 formatted JSON objects per minute",
+      "option_d": "When avoiding writing unit tests for output schemas",
+      "correct_option": "A",
+      "explanation": "RAG handles dynamic factual grounding best, while fine-tuning excels at baking consistent domain behavior or compact latency-sensitive skills into weights.",
+      "tags": ["fine-tuning", "rag", "prompting"]
+    },
+    {
+      "question_text": "Why can counting exact characters (e.g., 'write a 10-letter word') or exact arithmetic trip up subword-tokenized LLMs?",
+      "option_a": "Context windows store only the last two sentences",
+      "option_b": "LLMs convert all English text into Base64 integers internally",
+      "option_c": "Top-p sampling deletes numeric digits from the vocabulary",
+      "option_d": "Tokens represent multi-character chunks rather than individual letters, obscuring character-level boundaries",
+      "correct_option": "D",
+      "explanation": "Because the model sees subword token IDs rather than raw characters, letter-counting or multi-digit math often requires explicit tools or step-by-step decomposition.",
+      "tags": ["tokens", "hallucination", "evaluation"]
+    },
+    {
+      "question_text": "What does an 'LLM-as-a-Judge' evaluation pipeline need in order to remain reliable and reproducible?",
+      "option_a": "High sampling temperature (1.8) on the judge model",
+      "option_b": "A clear rubric, deterministic/low temperature, and calibration against human-labeled golden examples",
+      "option_c": "Omission of the ground-truth question stem from the judge prompt",
+      "option_d": "Using the identical generated text as both candidate and reference",
+      "correct_option": "B",
+      "explanation": "Calibrating a rubric-driven judge at low temperature against human benchmarks mitigates position bias and verbosity bias.",
+      "tags": ["evaluation", "temperature", "guardrails"]
+    },
+    {
+      "question_text": "Why does 'Lost in the Middle' occur when stuffing huge unranked documents into a very long context window?",
+      "option_a": "API servers discard the middle 50% of HTTP payload bytes",
+      "option_b": "Transformers cannot tokenize words longer than 5 characters",
+      "option_c": "Attention tends to weight information near the start and end more strongly than buried mid-context passages",
+      "option_d": "Embeddings erase positional encodings past 1,000 characters",
+      "correct_option": "C",
+      "explanation": "Empirical studies show retrieval accuracy drops for facts buried mid-context, making focused RAG ranking superior to indiscriminate prompt stuffing.",
+      "tags": ["context window", "rag", "attention"]
+    }
+  ]
+}

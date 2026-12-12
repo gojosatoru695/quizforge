@@ -1,20 +1,18 @@
-"""OpenAI-compatible quiz generation service with JSON repair and Mock Mode fallback.
+"""OpenAI-compatible quiz generation service with schema repair and Mock Mode.
 
-Reads `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` from environment variables
-via `python-dotenv`. When `LLM_API_KEY` is missing or `force_mock=True`, serves
-deterministic, Pydantic-validated university MCQs via `mock_bank.py`.
+Reads provider settings via `config.py`, enforces untrusted-input prompt
+boundaries via `llm_prompts.py`, validates strict Pydantic v2 payloads via
+`schemas.py`, executes at most one corrective repair call on malformed output,
+and labels Mock Mode transparently whenever active.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, Literal
 
-from dotenv import load_dotenv
 from openai import (
     APIConnectionError,
     APIError,
@@ -24,286 +22,104 @@ from openai import (
     OpenAI,
     RateLimitError,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+import config
+from llm_prompts import SYSTEM_PROMPT, build_repair_prompt, build_user_prompt
 from mock_bank import generate_mock_quiz
-from schemas import QuizPayload, QuizRequest
-
-DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-4o-mini"
-DEFAULT_TEMPERATURE = 0.3
-DEFAULT_TIMEOUT_SECONDS = 45.0
-DEFAULT_MAX_RETRIES = 1
-MOCK_MODEL_NAME = "mock-university-bank-v1"
-
-SYSTEM_PROMPT = """You are an undergraduate university professor and assessment architect.
-Generate rigorous, unambiguous conceptual multiple-choice questions (MCQs) strictly tailored to the requested subject, topic, difficulty, and exact question count.
-
-PEDAGOGICAL STANDARDS:
-- Difficulty "Easy": test foundational definitions, core mechanics, syntax/rules, and direct conceptual recall.
-- Difficulty "Medium": test multi-step reasoning, edge cases, architectural trade-offs, debugging, or subtle misconceptions.
-- Every question must have exactly 4 plausible, distinct options (option_a, option_b, option_c, option_d).
-- Avoid trivial or ambiguous crutches such as "All of the above" or "None of the above".
-- Distribute correct_option cleanly across "A", "B", "C", and "D".
-- Each explanation must concisely clarify why the correct option works and address the key distractor misconception (>= 15 characters).
-
-STRICT OUTPUT CONTRACT:
-Return ONLY a single valid JSON object matching this exact schema — NO markdown fences (no ```json), NO preamble, NO trailing commentary:
-{
-  "subject": "<string>",
-  "topic": "<string>",
-  "difficulty": "Easy" | "Medium",
-  "questions": [
-    {
-      "question_text": "<string, min 10 chars>",
-      "option_a": "<string, non-empty>",
-      "option_b": "<string, non-empty>",
-      "option_c": "<string, non-empty>",
-      "option_d": "<string, non-empty>",
-      "correct_option": "A" | "B" | "C" | "D",
-      "explanation": "<string, min 15 chars>"
-    }
-  ]
-}"""
+from schemas import QuizPayload, QuizRequest, friendly_errors
 
 
-class LLMGenerationError(RuntimeError):
-    """User-friendly error raised when live LLM generation fails after retry."""
+class GenerationResult(BaseModel):
+    """Structured outcome returned by `generate_quiz` for UI and logging."""
 
-    def __init__(self, message: str, can_fallback_to_mock: bool = True) -> None:
-        super().__init__(message)
-        self.can_fallback_to_mock = can_fallback_to_mock
-
-
-def _redact_secrets(text: str, api_key: str = "") -> str:
-    """Scrub API keys or bearer tokens from any error string before surfacing."""
-    sanitized = text
-    if api_key:
-        sanitized = sanitized.replace(api_key, "[REDACTED]")
-    sanitized = re.sub(
-        r"(Bearer\s+)[A-Za-z0-9._-]+",
-        r"\1[REDACTED]",
-        sanitized,
-        flags=re.IGNORECASE,
-    )
-    sanitized = re.sub(
-        r"\b(?:sk|AIza|gsk_|or-)[A-Za-z0-9_-]{8,}\b",
-        "[REDACTED]",
-        sanitized,
-    )
-    return sanitized
+    payload: QuizPayload
+    mode: Literal["LIVE_LLM", "MOCK_MODE"]
+    model_used: str
+    validation_status: str
+    latency_ms: float
+    attempts: int
+    repaired: bool
+    raw_json: str
+    notice: str
 
 
-def _load_env_settings() -> dict[str, Any]:
-    """Load runtime LLM configuration from `.env` and process environment."""
-    load_dotenv(override=False)
+class QuizGenerationError(RuntimeError):
+    """User-facing error raised when Live LLM generation fails cleanly."""
 
-    api_key = os.getenv("LLM_API_KEY", "").strip()
-    base_url = os.getenv("LLM_BASE_URL", "").strip() or DEFAULT_BASE_URL
-    model = os.getenv("LLM_MODEL", "").strip() or DEFAULT_MODEL
-
-    try:
-        temperature = float(os.getenv("LLM_TEMPERATURE", str(DEFAULT_TEMPERATURE)))
-    except ValueError:
-        temperature = DEFAULT_TEMPERATURE
-
-    try:
-        timeout_seconds = float(
-            os.getenv("LLM_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS))
-        )
-    except ValueError:
-        timeout_seconds = DEFAULT_TIMEOUT_SECONDS
-
-    try:
-        max_retries = max(0, int(os.getenv("LLM_MAX_RETRIES", str(DEFAULT_MAX_RETRIES))))
-    except ValueError:
-        max_retries = DEFAULT_MAX_RETRIES
-
-    return {
-        "api_key": api_key,
-        "base_url": base_url,
-        "model": model,
-        "temperature": temperature,
-        "timeout_seconds": timeout_seconds,
-        "max_retries": max_retries,
-    }
+    def __init__(self, user_message: str, detail: str = "") -> None:
+        super().__init__(user_message)
+        self.user_message = user_message
+        self.detail = detail
 
 
-def get_llm_runtime_config() -> dict[str, Any]:
-    """Return safe, non-secret provider metadata for UI status badges."""
-    settings = _load_env_settings()
-    has_key = bool(settings["api_key"])
-    parsed_url = urlparse(settings["base_url"])
-    endpoint_host = parsed_url.netloc or settings["base_url"]
-    return {
-        "has_api_key": has_key,
-        "mode": "LIVE_LLM" if has_key else "MOCK_MODE",
-        "model": settings["model"] if has_key else MOCK_MODEL_NAME,
-        "configured_model": settings["model"],
-        "endpoint_host": endpoint_host,
-    }
-
-
-def _strip_markdown_fences(raw_text: str) -> str:
-    """Remove accidental markdown code fences surrounding JSON output."""
+def extract_json(raw_text: str) -> str:
+    """Strip markdown code fences and isolate the outermost JSON `{...}` object."""
     text = raw_text.strip()
-    fenced_match = re.search(
-        r"```(?:json)?\s*([\s\S]*?)\s*```",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if fenced_match:
-        return fenced_match.group(1).strip()
-
-    # Fallback strip if only an opening or closing fence appeared.
-    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*```$", "", text)
-    return text.strip()
-
-
-def _extract_json_block(cleaned_text: str) -> str:
-    """Isolate the outermost JSON object or array if surrounded by stray prose."""
-    obj_start = cleaned_text.find("{")
-    obj_end = cleaned_text.rfind("}")
-    arr_start = cleaned_text.find("[")
-    arr_end = cleaned_text.rfind("]")
-
-    if obj_start != -1 and obj_end > obj_start:
-        if arr_start == -1 or obj_start < arr_start:
-            return cleaned_text[obj_start : obj_end + 1]
-    if arr_start != -1 and arr_end > arr_start:
-        return cleaned_text[arr_start : arr_end + 1]
-    return cleaned_text
-
-
-def _normalize_parsed_payload(raw_obj: Any, request: QuizRequest) -> dict[str, Any]:
-    """Normalize minor syntactic wrapper quirks before strict Pydantic validation."""
-    if isinstance(raw_obj, list):
-        data: dict[str, Any] = {
-            "subject": request.subject,
-            "topic": request.topic,
-            "difficulty": request.difficulty,
-            "questions": raw_obj,
-        }
-    elif isinstance(raw_obj, dict):
-        data = dict(raw_obj)
-        data.setdefault("subject", request.subject)
-        data.setdefault("topic", request.topic)
-        data.setdefault("difficulty", request.difficulty)
-    else:
-        raise ValueError("LLM output must be a JSON object containing a 'questions' list.")
-
-    diff = data.get("difficulty")
-    if isinstance(diff, str):
-        norm_diff = diff.strip().title()
-        if norm_diff in ("Easy", "Medium"):
-            data["difficulty"] = norm_diff
-
-    questions = data.get("questions")
-    if isinstance(questions, list):
-        normalized_questions: list[Any] = []
-        for item in questions:
-            if not isinstance(item, dict):
-                normalized_questions.append(item)
-                continue
-            item_copy = dict(item)
-            opt = item_copy.get("correct_option")
-            if isinstance(opt, str):
-                cleaned_opt = opt.strip().upper()
-                # Normalize "OPTION_A", "OPTION A", "A.", "A)" without masking invalid letters.
-                option_prefix_match = re.match(r"^OPTION[_\s-]*([A-D])$", cleaned_opt)
-                punct_match = re.match(r"^([A-D])[.):\s]*$", cleaned_opt)
-                if option_prefix_match:
-                    item_copy["correct_option"] = option_prefix_match.group(1)
-                elif punct_match:
-                    item_copy["correct_option"] = punct_match.group(1)
-            normalized_questions.append(item_copy)
-        data["questions"] = normalized_questions
-
-    return data
-
-
-def parse_and_validate_quiz_json(raw_text: str, request: QuizRequest) -> QuizPayload:
-    """Strip fences, parse JSON (with trailing-comma repair), and validate via Pydantic."""
-    if not raw_text or not raw_text.strip():
+    if not text:
         raise ValueError("Model returned an empty response.")
 
-    stripped = _strip_markdown_fences(raw_text)
-    candidate = _extract_json_block(stripped)
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, flags=re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    else:
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text).strip()
 
+    start_idx = text.find("{")
+    end_idx = text.rfind("}")
+    if start_idx == -1 or end_idx <= start_idx:
+        raise ValueError("Response does not contain a valid JSON object.")
+    return text[start_idx : end_idx + 1]
+
+
+def _parse_and_validate(raw_text: str, request: QuizRequest) -> QuizPayload:
+    """Extract JSON, enforce request metadata/question count, and run Pydantic v2."""
+    json_str = extract_json(raw_text)
     try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError:
-        # Remove trailing commas before } or ] as a safe deterministic syntax fix.
-        no_trailing_commas = re.sub(r",\s*([}\]])", r"\1", candidate)
-        parsed = json.loads(no_trailing_commas)
+        parsed = json.loads(json_str)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed JSON syntax: {exc.msg} (line {exc.lineno}, col {exc.colno})") from exc
 
-    normalized = _normalize_parsed_payload(parsed, request)
-    payload = QuizPayload.model_validate(normalized)
+    if not isinstance(parsed, dict):
+        raise ValueError("Top-level JSON value must be an object.")
 
-    if len(payload.questions) != request.num_questions:
+    # Force authoritative request metadata rather than trusting echoed LLM header fields.
+    parsed["subject"] = request.subject
+    parsed["topic"] = request.topic
+    parsed["difficulty"] = request.difficulty
+
+    raw_questions = parsed.get("questions")
+    if not isinstance(raw_questions, list):
+        raise ValueError("Questions: must be a JSON list of MCQ items")
+
+    if len(raw_questions) > request.num_questions:
+        parsed["questions"] = raw_questions[: request.num_questions]
+    elif len(raw_questions) < request.num_questions:
         raise ValueError(
-            f"Expected exactly {request.num_questions} questions, "
-            f"but received {len(payload.questions)}."
+            f"Questions: expected {request.num_questions} items, received {len(raw_questions)}"
         )
-    return payload
+
+    return QuizPayload.model_validate(parsed)
 
 
-def _build_user_prompt(request: QuizRequest) -> str:
-    """Construct the structured quiz generation prompt for the instructor request."""
-    return (
-        f"Generate a university-level multiple-choice quiz with the following parameters:\n"
-        f"- Subject: {request.subject}\n"
-        f"- Topic: {request.topic}\n"
-        f"- Difficulty: {request.difficulty}\n"
-        f"- Exact Number of Questions: {request.num_questions}\n\n"
-        f"Requirements checklist:\n"
-        f"1. Produce exactly {request.num_questions} items in `questions`.\n"
-        f"2. All four options per question must be distinct and non-empty.\n"
-        f"3. Set `correct_option` strictly to one of \"A\", \"B\", \"C\", or \"D\".\n"
-        f"4. Return raw JSON only with zero markdown formatting."
-    )
-
-
-def _build_repair_prompt(
-    request: QuizRequest,
-    previous_output: str,
-    error_detail: str,
-) -> str:
-    """Create a targeted corrective prompt explaining the exact schema failure."""
-    snippet = previous_output.strip()[:2500]
-    return (
-        f"Your previous JSON response failed strict schema validation.\n"
-        f"Validation Error:\n{error_detail}\n\n"
-        f"Required Parameters:\n"
-        f"- subject: {request.subject!r}\n"
-        f"- topic: {request.topic!r}\n"
-        f"- difficulty: {request.difficulty!r}\n"
-        f"- exact number of questions: {request.num_questions}\n\n"
-        f"Previous Output Excerpt:\n{snippet}\n\n"
-        f"Fix ONLY the invalid or missing fields and return a single complete, valid JSON object "
-        f"matching the exact schema with NO markdown fences and NO extra text."
-    )
-
-
-def _call_chat_completion(
+def _request_completion(
     client: Any,
     model: str,
     messages: list[dict[str, str]],
-    temperature: float,
 ) -> str:
-    """Invoke OpenAI-compatible chat completions, downgrading JSON mode if unsupported."""
+    """Call OpenAI-compatible chat completions, falling back if JSON mode is rejected."""
     kwargs: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
+        "temperature": 0.4,
         "response_format": {"type": "json_object"},
     }
     try:
         response = client.chat.completions.create(**kwargs)
     except BadRequestError as exc:
-        # Some OpenAI-compatible providers/models reject `response_format` with HTTP 400.
-        if "response_format" in str(exc).lower() or "json_object" in str(exc).lower():
+        err_lower = str(exc).lower()
+        if "response_format" in err_lower or "json_object" in err_lower:
             kwargs.pop("response_format", None)
             response = client.chat.completions.create(**kwargs)
         else:
@@ -313,134 +129,131 @@ def _call_chat_completion(
     return content if isinstance(content, str) else ""
 
 
-def _format_validation_error(exc: Exception) -> str:
-    """Format ValidationError / JSONDecodeError cleanly for corrective LLM retry."""
+def _map_api_exception(exc: Exception, api_key: str) -> QuizGenerationError:
+    """Translate OpenAI SDK transport/auth errors into friendly, redacted errors."""
+    safe_detail = config.redact_secret(str(exc), api_key=api_key)
+    if isinstance(exc, AuthenticationError):
+        return QuizGenerationError(
+            "Authentication failed for your LLM API key. Check LLM_API_KEY in `.env` or switch to Mock Mode.",
+            detail=safe_detail,
+        )
+    if isinstance(exc, APITimeoutError):
+        return QuizGenerationError(
+            "The LLM request timed out before completing. Retry shortly or switch to Mock Mode.",
+            detail=safe_detail,
+        )
+    if isinstance(exc, RateLimitError):
+        return QuizGenerationError(
+            "LLM provider rate limit or quota reached. Wait briefly or switch to Mock Mode.",
+            detail=safe_detail,
+        )
+    if isinstance(exc, APIConnectionError):
+        return QuizGenerationError(
+            "Could not reach the configured LLM endpoint. Verify network/LLM_BASE_URL or switch to Mock Mode.",
+            detail=safe_detail,
+        )
+    return QuizGenerationError(
+        "The LLM provider returned an error while generating the quiz. You can retry or switch to Mock Mode.",
+        detail=safe_detail,
+    )
+
+
+def _format_failure_details(exc: Exception) -> list[str]:
     if isinstance(exc, ValidationError):
-        lines: list[str] = []
-        for err in exc.errors()[:6]:
-            loc = ".".join(str(part) for part in err.get("loc", ()))
-            lines.append(f"- {loc or 'root'}: {err.get('msg', 'invalid value')}")
-        return "\n".join(lines)
-    return str(exc)
+        return friendly_errors(exc)
+    return [str(exc)]
 
 
 def generate_quiz(
     request: QuizRequest | dict[str, Any],
     force_mock: bool = False,
+    seed: int | None = None,
     *,
     client: Any | None = None,
-) -> tuple[QuizPayload, dict[str, Any]]:
-    """Generate and validate a QuizPayload via Live LLM or transparent Mock Mode.
-
-    Returns:
-        `(QuizPayload, metadata)` where metadata contains `mode`, `model_used`,
-        `validation_status`, `raw_json`, and `latency_ms`.
-    """
-    validated_request = (
-        request
-        if isinstance(request, QuizRequest)
-        else QuizRequest.model_validate(request)
-    )
-    settings = _load_env_settings()
+) -> GenerationResult:
+    """Generate a strictly validated quiz in either `LIVE_LLM` or `MOCK_MODE`."""
+    req = request if isinstance(request, QuizRequest) else QuizRequest.model_validate(request)
     start_ns = time.perf_counter_ns()
 
-    if force_mock or not settings["api_key"]:
-        payload = generate_mock_quiz(validated_request)
+    if force_mock or not config.has_live_llm():
+        payload, notice = generate_mock_quiz(req, seed=seed)
         latency_ms = round((time.perf_counter_ns() - start_ns) / 1_000_000, 2)
-        metadata = {
-            "mode": "MOCK_MODE",
-            "model_used": MOCK_MODEL_NAME,
-            "validation_status": "VALIDATED_MOCK",
-            "raw_json": payload.model_dump_json(indent=2),
-            "latency_ms": latency_ms,
-            "attempts_used": 1,
-            "reason": (
-                "Mock Mode explicitly enabled"
-                if force_mock
-                else "LLM_API_KEY not configured"
-            ),
-        }
-        return payload, metadata
+        return GenerationResult(
+            payload=payload,
+            mode="MOCK_MODE",
+            model_used="mock-bank-v2",
+            validation_status="MOCK_VALIDATED",
+            latency_ms=latency_ms,
+            attempts=1,
+            repaired=False,
+            raw_json=payload.model_dump_json(indent=2),
+            notice=notice,
+        )
 
-    api_key = settings["api_key"]
+    api_key = config.get_llm_api_key()
+    base_url = config.get_llm_base_url()
+    model = config.get_llm_model()
+    timeout_s = config.get_llm_timeout_s()
+
     active_client = client or OpenAI(
         api_key=api_key,
-        base_url=settings["base_url"],
-        timeout=settings["timeout_seconds"],
+        base_url=base_url,
+        timeout=timeout_s,
     )
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _build_user_prompt(validated_request)},
+        {"role": "user", "content": build_user_prompt(req)},
     ]
 
-    max_attempts = 1 + int(settings["max_retries"])
-    last_error_text = ""
+    last_raw = ""
+    last_errors: list[str] = []
 
-    for attempt_idx in range(max_attempts):
+    # Allow initial attempt + exactly ONE corrective repair attempt (2 total).
+    for attempt_num in (1, 2):
         try:
-            raw_content = _call_chat_completion(
-                client=active_client,
-                model=settings["model"],
-                messages=messages,
-                temperature=settings["temperature"],
-            )
-        except AuthenticationError as exc:
-            raise LLMGenerationError(
-                "Authentication failed for the configured LLM provider. "
-                "Verify LLM_API_KEY and LLM_BASE_URL in your .env file, or switch to Mock Mode.",
-                can_fallback_to_mock=True,
-            ) from exc
-        except RateLimitError as exc:
-            raise LLMGenerationError(
-                "LLM provider rate limit or quota exceeded. Please wait briefly or switch to Mock Mode.",
-                can_fallback_to_mock=True,
-            ) from exc
-        except (APITimeoutError, APIConnectionError) as exc:
-            raise LLMGenerationError(
-                "Could not reach the configured LLM endpoint within the timeout window. "
-                "Check your network/base URL or continue in Mock Mode.",
-                can_fallback_to_mock=True,
-            ) from exc
-        except APIError as exc:
-            safe_detail = _redact_secrets(str(exc), api_key=api_key)
-            raise LLMGenerationError(
-                f"LLM provider returned an API error ({safe_detail}). "
-                "Verify LLM_MODEL and LLM_BASE_URL, or continue in Mock Mode.",
-                can_fallback_to_mock=True,
-            ) from exc
+            raw_content = _request_completion(active_client, model, messages)
+        except (
+            AuthenticationError,
+            APITimeoutError,
+            RateLimitError,
+            APIConnectionError,
+            APIError,
+        ) as exc:
+            raise _map_api_exception(exc, api_key=api_key) from exc
 
+        last_raw = raw_content
         try:
-            payload = parse_and_validate_quiz_json(raw_content, validated_request)
+            payload = _parse_and_validate(raw_content, req)
             latency_ms = round((time.perf_counter_ns() - start_ns) / 1_000_000, 2)
-            status = "VALIDATED" if attempt_idx == 0 else "REPAIRED_ON_RETRY"
-            metadata = {
-                "mode": "LIVE_LLM",
-                "model_used": settings["model"],
-                "validation_status": status,
-                "raw_json": payload.model_dump_json(indent=2),
-                "latency_ms": latency_ms,
-                "attempts_used": attempt_idx + 1,
-            }
-            return payload, metadata
-        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-            last_error_text = _format_validation_error(exc)
-            if attempt_idx + 1 < max_attempts:
+            repaired = attempt_num == 2
+            return GenerationResult(
+                payload=payload,
+                mode="LIVE_LLM",
+                model_used=model,
+                validation_status="REPAIRED" if repaired else "VALIDATED",
+                latency_ms=latency_ms,
+                attempts=attempt_num,
+                repaired=repaired,
+                raw_json=payload.model_dump_json(indent=2),
+                notice=(
+                    "Generated via Live LLM (schema repaired automatically on retry)."
+                    if repaired
+                    else f"Generated via Live LLM ({model})."
+                ),
+            )
+        except (ValidationError, ValueError) as exc:
+            last_errors = _format_failure_details(exc)
+            if attempt_num == 1:
                 messages = [
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": _build_repair_prompt(
-                            validated_request,
-                            raw_content,
-                            last_error_text,
-                        ),
-                    },
+                    {"role": "user", "content": build_repair_prompt(last_raw, last_errors)},
                 ]
                 continue
 
-    safe_err = _redact_secrets(last_error_text, api_key=api_key)
-    raise LLMGenerationError(
-        f"LLM output failed structured Pydantic validation after retry: {safe_err}",
-        can_fallback_to_mock=True,
+    safe_detail = config.redact_secret("; ".join(last_errors), api_key=api_key)
+    raise QuizGenerationError(
+        "The LLM returned invalid quiz output even after an automatic repair attempt. "
+        "Switch to Mock Mode or try generating again.",
+        detail=safe_detail,
     )

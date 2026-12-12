@@ -1,0 +1,253 @@
+{
+  "subject": "Python Basics",
+  "aliases": [
+    "python",
+    "py",
+    "python programming",
+    "intro to python"
+  ],
+  "Easy": [
+    {
+      "question_text": "What data type does the expression `42 / 2` return in Python 3?",
+      "option_a": "float",
+      "option_b": "int",
+      "option_c": "str",
+      "option_d": "Decimal",
+      "correct_option": "A",
+      "explanation": "In Python 3, the single-slash `/` operator always performs true floating-point division and returns a `float`, even when operands divide evenly.",
+      "tags": ["variables", "types", "operators"]
+    },
+    {
+      "question_text": "Which built-in Python container preserves insertion order, allows duplicates, and is mutable?",
+      "option_a": "tuple",
+      "option_b": "list",
+      "option_c": "frozenset",
+      "option_d": "set",
+      "correct_option": "B",
+      "explanation": "A Python `list` is ordered, allows duplicate items, and supports in-place mutations such as append and item assignment.",
+      "tags": ["lists", "containers", "mutability"]
+    },
+    {
+      "question_text": "Which keyword immediately skips the remainder of the current loop body and advances to the next iteration?",
+      "option_a": "break",
+      "option_b": "pass",
+      "option_c": "continue",
+      "option_d": "return",
+      "correct_option": "C",
+      "explanation": "`continue` jumps straight to the next iteration of the enclosing loop, whereas `break` exits the loop completely and `pass` is a no-op.",
+      "tags": ["control flow", "loops"]
+    },
+    {
+      "question_text": "How do you write a single-element tuple containing the integer `7` in Python?",
+      "option_a": "(7)",
+      "option_b": "[7]",
+      "option_c": "{7}",
+      "option_d": "(7,)",
+      "correct_option": "D",
+      "explanation": "Without a trailing comma, `(7)` is parsed as a parenthesized integer; `(7,)` explicitly constructs a 1-element `tuple`.",
+      "tags": ["tuples", "syntax", "containers"]
+    },
+    {
+      "question_text": "Which dictionary method retrieves a key's value or returns a fallback without raising a `KeyError`?",
+      "option_a": "dict.get()",
+      "option_b": "dict.find()",
+      "option_c": "dict.index()",
+      "option_d": "dict.at()",
+      "correct_option": "A",
+      "explanation": "`dict.get(key, default)` returns `default` (which defaults to `None`) if `key` is missing, avoiding a `KeyError`.",
+      "tags": ["dicts", "mappings", "methods"]
+    },
+    {
+      "question_text": "What does `'hello'.upper()` return in Python?",
+      "option_a": "Modifies `'hello'` in place and returns None",
+      "option_b": "A new string `'HELLO'`",
+      "option_c": "A list of uppercase characters",
+      "option_d": "Raises TypeError because strings are immutable",
+      "correct_option": "B",
+      "explanation": "Python strings are immutable, so string methods like `.upper()` never mutate the original string and always return a new string object.",
+      "tags": ["strings", "immutability", "methods"]
+    },
+    {
+      "question_text": "Which clause in a `try` block runs only when NO exception is raised inside `try`?",
+      "option_a": "except",
+      "option_b": "finally",
+      "option_c": "else",
+      "option_d": "raise",
+      "correct_option": "C",
+      "explanation": "The `else` block executes only if the `try` body finishes without raising an exception, while `finally` always runs regardless of exceptions.",
+      "tags": ["exceptions", "control flow"]
+    },
+    {
+      "question_text": "Which `open()` mode creates a new file or truncates an existing file for writing text?",
+      "option_a": "'r'",
+      "option_b": "'a'",
+      "option_c": "'x'",
+      "option_d": "'w'",
+      "correct_option": "D",
+      "explanation": "Mode `'w'` opens a file for writing and truncates existing content, whereas `'a'` appends and `'x'` fails if the file already exists.",
+      "tags": ["file io", "files"]
+    },
+    {
+      "question_text": "What does `[x * 2 for x in range(3)]` evaluate to?",
+      "option_a": "[0, 2, 4]",
+      "option_b": "[2, 4, 6]",
+      "option_c": "[0, 1, 2]",
+      "option_d": "(0, 2, 4)",
+      "correct_option": "A",
+      "explanation": "`range(3)` yields `0, 1, 2`, so multiplying each element by `2` inside a list comprehension produces `[0, 2, 4]`.",
+      "tags": ["comprehensions", "lists"]
+    },
+    {
+      "question_text": "Inside a Python class, what is the role of the `__init__` method?",
+      "option_a": "Destroys an instance when its reference count hits zero",
+      "option_b": "Initializes a newly created instance's attributes",
+      "option_c": "Converts the class into an iterable module",
+      "option_d": "Registers static methods with the garbage collector",
+      "correct_option": "B",
+      "explanation": "Python invokes `__init__(self, ...)` automatically right after `__new__` creates an instance so its initial attributes can be configured.",
+      "tags": ["oop", "classes", "methods"]
+    },
+    {
+      "question_text": "What happens when you create a Python `set` from the list `[1, 2, 2, 3]` using `set([1, 2, 2, 3])`?",
+      "option_a": "It raises ValueError due to the repeated 2",
+      "option_b": "It converts each number into a string key",
+      "option_c": "It removes duplicate values, leaving `{1, 2, 3}`",
+      "option_d": "It preserves both copies of 2 in sorted order",
+      "correct_option": "C",
+      "explanation": "A Python `set` stores unique hashable elements only, automatically deduplicating repeated items such as the second `2`.",
+      "tags": ["sets", "containers"]
+    },
+    {
+      "question_text": "Which statement imports only the `sqrt` function directly into the current namespace from the `math` module?",
+      "option_a": "import math.sqrt",
+      "option_b": "include sqrt from math",
+      "option_c": "using math::sqrt",
+      "option_d": "from math import sqrt",
+      "correct_option": "D",
+      "explanation": "`from math import sqrt` binds `sqrt` directly in the caller's namespace without requiring the `math.` prefix.",
+      "tags": ["modules", "imports"]
+    }
+  ],
+  "Medium": [
+    {
+      "question_text": "What is printed by: `def f(x, acc=[]): acc.append(x); return acc` followed by `f(1); print(f(2))`?",
+      "option_a": "[1, 2]",
+      "option_b": "[2]",
+      "option_c": "[1]",
+      "option_d": "Raises UnboundLocalError",
+      "correct_option": "A",
+      "explanation": "Default argument objects are evaluated once when `def` executes, not per call, so `acc` persists across calls and holds `[1, 2]`.",
+      "tags": ["functions", "scope", "lists"]
+    },
+    {
+      "question_text": "In `a = [1, 2]; b = a; b += [3]`, what is the value of `a` afterwards?",
+      "option_a": "[1, 2]",
+      "option_b": "[1, 2, 3]",
+      "option_c": "[1, 2, [3]]",
+      "option_d": "[3]",
+      "correct_option": "B",
+      "explanation": "`b = a` creates an alias to the same list object, and `+=` mutates the list in place via `__iadd__`, so `a` also reflects `[1, 2, 3]`.",
+      "tags": ["lists", "variables", "mutability"]
+    },
+    {
+      "question_text": "What does Python print when executing `x = 10` at module level, then `def g(): print(x); x = 20` and calling `g()`?",
+      "option_a": "10",
+      "option_b": "20",
+      "option_c": "Raises UnboundLocalError",
+      "option_d": "None",
+      "correct_option": "C",
+      "explanation": "Because `x = 20` appears inside `g()`, Python treats `x` as local throughout `g()`, so reading `x` before assignment raises `UnboundLocalError`.",
+      "tags": ["scope", "functions", "exceptions"]
+    },
+    {
+      "question_text": "Why does using `(1, [2, 3])` as a dictionary key fail with `TypeError`?",
+      "option_a": "Tuples can never be used as dictionary keys",
+      "option_b": "Tuples with mixed types are rejected by dicts",
+      "option_c": "The integer `1` conflicts with list indexing",
+      "option_d": "A tuple is hashable only if all nested elements are hashable, and `list` is unhashable",
+      "correct_option": "D",
+      "explanation": "Python hashes a tuple by hashing its elements recursively; because `[2, 3]` is a mutable, unhashable `list`, the tuple cannot be hashed.",
+      "tags": ["tuples", "dicts", "types"]
+    },
+    {
+      "question_text": "What is the key runtime difference between `(x * x for x in range(10**6))` and `[x * x for x in range(10**6)]`?",
+      "option_a": "The generator yields values lazily on demand in O(1) memory instead of materializing all items at once",
+      "option_b": "The generator automatically runs computations across multiple CPU cores",
+      "option_c": "The list comprehension can only be iterated once before exhausting",
+      "option_d": "The generator supports negative slice indexing like `gen[-2:]`",
+      "correct_option": "A",
+      "explanation": "A generator expression produces one element per `next()` call without storing the entire million-element sequence in RAM.",
+      "tags": ["comprehensions", "generators", "memory"]
+    },
+    {
+      "question_text": "What does `with open('notes.txt', 'r', encoding='utf-8') as f:` guarantee if an exception is raised inside its body?",
+      "option_a": "The exception is silently ignored so the program continues",
+      "option_b": "The context manager calls `f.__exit__()` to close the file handle before propagating the exception",
+      "option_c": "Any partial file edits are rolled back automatically",
+      "option_d": "The file is reopened in append mode automatically",
+      "correct_option": "B",
+      "explanation": "A `with` context manager ensures `__exit__()` executes on both normal exit and exception unwinding, preventing leaked file descriptors.",
+      "tags": ["file io", "exceptions", "context manager"]
+    },
+    {
+      "question_text": "In `try: int('abc')` followed by `except ValueError: r = 1` and `finally: r = 2`, what is `r`?",
+      "option_a": "1",
+      "option_b": "Raises ValueError before `r` is assigned",
+      "option_c": "2",
+      "option_d": "None",
+      "correct_option": "C",
+      "explanation": "`int('abc')` triggers `except ValueError` setting `r = 1`, and then the `finally` block always executes, overwriting `r` to `2`.",
+      "tags": ["exceptions", "control flow"]
+    },
+    {
+      "question_text": "What happens in Python when you iterate over `s = 'abc'` and run `s[0] = 'z'`?",
+      "option_a": "`s` becomes `'zbc'`",
+      "option_b": "It inserts `'z'` at index 0 yielding `'zabc'`",
+      "option_c": "`s` remains `'abc'` with no error",
+      "option_d": "It raises `TypeError` because strings do not support item assignment",
+      "correct_option": "D",
+      "explanation": "Strings are immutable sequences in Python, so item assignment raises `TypeError: 'str' object does not support item assignment`.",
+      "tags": ["strings", "immutability", "exceptions"]
+    },
+    {
+      "question_text": "In a class where `class Counter: items = []`, why do two instances `c1 = Counter()` and `c2 = Counter()` see each other's `c1.items.append(1)`?",
+      "option_a": "`items` is a class attribute shared by all instances unless shadowed on `self`",
+      "option_b": "Python shares all list objects globally across every class",
+      "option_c": "Instance attributes cannot store mutable lists",
+      "option_d": "`append()` automatically promotes instance attributes to class attributes",
+      "correct_option": "A",
+      "explanation": "Attributes defined directly in the class body belong to the class namespace, so mutating `c1.items` mutates the single shared list.",
+      "tags": ["oop", "classes", "scope"]
+    },
+    {
+      "question_text": "Why do Python modules guard script entrypoints with `if __name__ == '__main__':`?",
+      "option_a": "To prevent syntax errors when importing standard library modules",
+      "option_b": "To run entrypoint code only when executed directly, not when imported as a module",
+      "option_c": "To force Python to compile the file into native machine code",
+      "option_d": "To make all module variables read-only after startup",
+      "correct_option": "B",
+      "explanation": "When a file is imported, `__name__` equals its module name; only direct execution sets `__name__` to `'__main__'`.",
+      "tags": ["modules", "control flow", "functions"]
+    },
+    {
+      "question_text": "What does `{w: len(w) for w in ['ai', 'sql', 'code'] if len(w) > 2}` evaluate to?",
+      "option_a": "{'ai': 2, 'sql': 3, 'code': 4}",
+      "option_b": "['sql', 'code']",
+      "option_c": "{'sql': 3, 'code': 4}",
+      "option_d": "{3: 'sql', 4: 'code'}",
+      "correct_option": "C",
+      "explanation": "The dictionary comprehension filters out `'ai'` (`len == 2`) and maps `'sql'` and `'code'` to their character lengths.",
+      "tags": ["comprehensions", "dicts", "strings"]
+    },
+    {
+      "question_text": "How does `a = {1, 2, 3}; b = {3, 4}` behave under `a & b` vs `a - b`?",
+      "option_a": "`a & b` is `{1, 2, 3, 4}` and `a - b` is `{3}`",
+      "option_b": "`a & b` raises TypeError; `a - b` returns `{1, 2}`",
+      "option_c": "`a & b` is `{1, 2}` and `a - b` is `{4}`",
+      "option_d": "`a & b` is `{3}` (intersection) and `a - b` is `{1, 2}` (difference)",
+      "correct_option": "D",
+      "explanation": "On Python `set` objects, `&` computes set intersection (`{3}`) and `-` computes set difference (`{1, 2}`).",
+      "tags": ["sets", "operators"]
+    }
+  ]
+}

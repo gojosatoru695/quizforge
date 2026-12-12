@@ -1,322 +1,242 @@
-"""Pydantic v2 domain models, validation rules, and deterministic grading helpers.
+"""Pydantic v2 contracts and user-friendly validation error formatting.
 
-This module acts as the strict data contract boundary between:
-1. User/UI inputs (`QuizRequest`)
-2. AI-generated or mock quiz payloads (`QuizPayload`, `MCQItem`)
-3. Deterministic student attempt grading (`evaluate_quiz_attempt`, `get_mastery_badge`)
+All untrusted inputs—both faculty form fields (`QuizRequest`) and raw LLM JSON
+responses (`QuizPayload`, `MCQItem`)—pass through these strict validators before
+entering application state or SQLite storage.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-DifficultyLevel = Literal["Easy", "Medium"]
-OptionChoice = Literal["A", "B", "C", "D"]
+Difficulty = Literal["Easy", "Medium"]
+OptionLetter = Literal["A", "B", "C", "D"]
 
-MIN_QUESTIONS = 5
-MAX_QUESTIONS = 10
+_FIELD_LABELS: dict[str, str] = {
+    "subject": "Subject",
+    "topic": "Topic",
+    "difficulty": "Difficulty",
+    "num_questions": "Number of questions",
+    "question_text": "Question text",
+    "option_a": "Option A",
+    "option_b": "Option B",
+    "option_c": "Option C",
+    "option_d": "Option D",
+    "correct_option": "Correct option",
+    "explanation": "Explanation",
+    "questions": "Questions",
+}
 
 
-def _strip_non_empty_text(
+def _collapse_whitespace(text: str) -> str:
+    """Collapse internal runs of whitespace into single spaces."""
+    return " ".join(text.strip().split())
+
+
+def _has_control_chars(raw: str) -> bool:
+    """Detect ASCII control characters (including newlines, tabs, and DEL)."""
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+
+
+def _validate_clean_text(
     value: Any,
-    field_label: str,
-    min_length: int = 1,
-    require_alnum: bool = False,
+    label: str,
+    min_len: int,
+    max_len: int,
+    *,
+    collapse_ws: bool = True,
+    min_letters: int = 0,
+    reject_control_chars: bool = False,
 ) -> str:
-    """Validate that a value is a non-empty string after trimming whitespace."""
+    """Validate string type, character bounds, control chars, and minimum letters."""
     if not isinstance(value, str):
-        raise ValueError(f"{field_label} must be a string.")
-    cleaned = " ".join(value.strip().split())
+        raise ValueError(f"{label} must be plain text")
+    if reject_control_chars and _has_control_chars(value):
+        raise ValueError("cannot contain control characters or line breaks")
+
+    cleaned = _collapse_whitespace(value) if collapse_ws else value.strip()
     if not cleaned:
-        raise ValueError(f"{field_label} cannot be empty or whitespace only.")
-    if len(cleaned) < min_length:
-        raise ValueError(
-            f"{field_label} must be at least {min_length} characters long (got {len(cleaned)})."
-        )
-    if require_alnum and not any(ch.isalnum() for ch in cleaned):
-        raise ValueError(
-            f"{field_label} must include letters or digits, not only punctuation or symbols."
-        )
+        raise ValueError("cannot be blank")
+    if len(cleaned) < min_len:
+        raise ValueError(f"must be at least {min_len} characters (got {len(cleaned)})")
+    if len(cleaned) > max_len:
+        raise ValueError(f"must be at most {max_len} characters (got {len(cleaned)})")
+    if min_letters > 0:
+        letter_count = sum(1 for ch in cleaned if ch.isalpha())
+        if letter_count < min_letters:
+            raise ValueError(f"needs at least {min_letters} letters")
     return cleaned
 
 
-class QuizRequest(BaseModel):
-    """Strictly validated parameters for generating a university-grade MCQ quiz."""
-
-    model_config = ConfigDict(str_strip_whitespace=True)
-
-    subject: str = Field(..., min_length=2, max_length=100, description="Academic subject name.")
-    topic: str = Field(..., min_length=2, max_length=150, description="Specific lecture topic.")
-    difficulty: DifficultyLevel = Field(..., description="Cognitive complexity level.")
-    num_questions: int = Field(
-        default=5,
-        ge=MIN_QUESTIONS,
-        le=MAX_QUESTIONS,
-        description="Number of MCQs to generate (5 to 10 inclusive).",
-    )
-
-    @field_validator("subject", mode="before")
-    @classmethod
-    def _validate_subject(cls, value: Any) -> str:
-        return _strip_non_empty_text(value, "subject", min_length=2, require_alnum=True)
-
-    @field_validator("topic", mode="before")
-    @classmethod
-    def _validate_topic(cls, value: Any) -> str:
-        return _strip_non_empty_text(value, "topic", min_length=2, require_alnum=True)
-
-    @field_validator("num_questions", mode="before")
-    @classmethod
-    def _reject_boolean_num_questions(cls, value: Any) -> Any:
-        # In Python, bool subclasses int (True == 1), so reject booleans explicitly.
-        if isinstance(value, bool):
-            raise ValueError("num_questions must be an integer between 5 and 10, not a boolean.")
-        return value
-
-
 class MCQItem(BaseModel):
-    """Single multiple-choice question with four distinct options and explanation."""
+    """Single validated multiple-choice question with four distinct options."""
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    question_text: str = Field(..., min_length=10, description="Clear conceptual question prompt.")
-    option_a: str = Field(..., min_length=1, description="Choice A text.")
-    option_b: str = Field(..., min_length=1, description="Choice B text.")
-    option_c: str = Field(..., min_length=1, description="Choice C text.")
-    option_d: str = Field(..., min_length=1, description="Choice D text.")
-    correct_option: OptionChoice = Field(..., description="Canonical answer key: A, B, C, or D.")
-    explanation: str = Field(
-        ...,
-        min_length=15,
-        description="Concise educational explanation of the correct answer.",
-    )
+    question_text: str = Field(..., description="Conceptual question stem (10-400 chars).")
+    option_a: str = Field(..., description="Choice A text (1-200 chars).")
+    option_b: str = Field(..., description="Choice B text (1-200 chars).")
+    option_c: str = Field(..., description="Choice C text (1-200 chars).")
+    option_d: str = Field(..., description="Choice D text (1-200 chars).")
+    correct_option: OptionLetter = Field(..., description="Canonical answer key: A, B, C, or D.")
+    explanation: str = Field(..., description="Concise educational explanation (15-500 chars).")
 
     @field_validator("question_text", mode="before")
     @classmethod
-    def _validate_question_text(cls, value: Any) -> str:
-        return _strip_non_empty_text(value, "question_text", min_length=10)
+    def _check_question_text(cls, value: Any) -> str:
+        return _validate_clean_text(value, "Question text", 10, 400, collapse_ws=False)
 
     @field_validator("option_a", "option_b", "option_c", "option_d", mode="before")
     @classmethod
-    def _validate_option_text(cls, value: Any, info: Any) -> str:
-        return _strip_non_empty_text(value, info.field_name, min_length=1)
+    def _check_option_text(cls, value: Any, info: Any) -> str:
+        label = _FIELD_LABELS.get(info.field_name, info.field_name)
+        return _validate_clean_text(value, label, 1, 200, collapse_ws=False)
 
     @field_validator("correct_option", mode="before")
     @classmethod
     def _normalize_correct_option(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return value.strip().upper()
-        return value
+        # Accept common LLM formatting quirks like "b", " B ", "B)", or "b."
+        if not isinstance(value, str):
+            raise ValueError("must be one of A, B, C, or D")
+        cleaned = value.strip().upper()
+        match = re.fullmatch(r"([A-D])[.):\s]*", cleaned)
+        if match:
+            return match.group(1)
+        raise ValueError("must be one of A, B, C, or D")
 
     @field_validator("explanation", mode="before")
     @classmethod
-    def _validate_explanation(cls, value: Any) -> str:
-        return _strip_non_empty_text(value, "explanation", min_length=15)
+    def _check_explanation(cls, value: Any) -> str:
+        return _validate_clean_text(value, "Explanation", 15, 500, collapse_ws=False)
 
     @model_validator(mode="after")
-    def _ensure_distinct_options(self) -> MCQItem:
-        # Case-insensitive uniqueness prevents trivial duplicate distractors.
+    def _check_distinct_options(self) -> MCQItem:
         normalized = [
-            self.option_a.strip().lower(),
-            self.option_b.strip().lower(),
-            self.option_c.strip().lower(),
-            self.option_d.strip().lower(),
+            _collapse_whitespace(opt).lower()
+            for opt in (self.option_a, self.option_b, self.option_c, self.option_d)
         ]
         if len(set(normalized)) != 4:
-            raise ValueError("All four options (option_a..option_d) must be distinct.")
+            raise ValueError("all four options (A, B, C, D) must be distinct")
         return self
 
 
-class QuizPayload(BaseModel):
-    """Validated quiz bundle returned by the LLM or mock bank and stored in SQLite."""
+class QuizRequest(BaseModel):
+    """Strictly validated quiz generation parameters from the Studio form."""
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    subject: str = Field(..., min_length=2, max_length=100)
-    topic: str = Field(..., min_length=2, max_length=150)
-    difficulty: DifficultyLevel
-    questions: list[MCQItem] = Field(..., description="List of 5 to 10 validated MCQ items.")
+    subject: str = Field(..., description="Course subject (2-60 chars, >= 2 letters).")
+    topic: str = Field(..., description="Lecture topic (2-100 chars, >= 2 letters).")
+    difficulty: Difficulty = Field(..., description="Difficulty tier: Easy or Medium.")
+    num_questions: int = Field(default=5, description="Question count (5-10).")
 
     @field_validator("subject", mode="before")
     @classmethod
-    def _validate_subject(cls, value: Any) -> str:
-        return _strip_non_empty_text(value, "subject", min_length=2, require_alnum=True)
+    def _check_subject(cls, value: Any) -> str:
+        return _validate_clean_text(
+            value,
+            "Subject",
+            2,
+            60,
+            collapse_ws=True,
+            min_letters=2,
+            reject_control_chars=True,
+        )
 
     @field_validator("topic", mode="before")
     @classmethod
-    def _validate_topic(cls, value: Any) -> str:
-        return _strip_non_empty_text(value, "topic", min_length=2, require_alnum=True)
+    def _check_topic(cls, value: Any) -> str:
+        return _validate_clean_text(
+            value,
+            "Topic",
+            2,
+            100,
+            collapse_ws=True,
+            min_letters=2,
+            reject_control_chars=True,
+        )
 
-    @field_validator("questions")
+    @field_validator("difficulty", mode="before")
     @classmethod
-    def _validate_question_count(cls, value: list[MCQItem]) -> list[MCQItem]:
-        if not (MIN_QUESTIONS <= len(value) <= MAX_QUESTIONS):
-            raise ValueError(
-                f"Quiz must contain between {MIN_QUESTIONS} and {MAX_QUESTIONS} questions "
-                f"(received {len(value)})."
-            )
+    def _check_difficulty(cls, value: Any) -> Any:
+        if value not in ("Easy", "Medium"):
+            raise ValueError("must be 'Easy' or 'Medium'")
+        return value
+
+    @field_validator("num_questions", mode="before")
+    @classmethod
+    def _check_num_questions(cls, value: Any) -> int:
+        # Reject booleans explicitly because bool subclasses int in Python.
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("must be a whole number between 5 and 10")
+        if not (5 <= value <= 10):
+            raise ValueError("must be between 5 and 10")
         return value
 
 
-class AttemptAnswerItem(BaseModel):
-    """Per-question student response record serialized inside attempts.answers_json."""
+class QuizPayload(BaseModel):
+    """Validated quiz bundle emitted by Live LLM or Mock Mode."""
 
-    question_id: int | None = None
-    question_order: int = Field(..., ge=1)
-    selected_option: OptionChoice | None = None
-    correct_option: OptionChoice
-    is_correct: bool
-    is_unanswered: bool
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    subject: str
+    topic: str
+    difficulty: Difficulty
+    questions: list[MCQItem]
+
+    @field_validator("subject", mode="before")
+    @classmethod
+    def _check_payload_subject(cls, value: Any) -> str:
+        return _validate_clean_text(value, "Subject", 2, 60, collapse_ws=True)
+
+    @field_validator("topic", mode="before")
+    @classmethod
+    def _check_payload_topic(cls, value: Any) -> str:
+        return _validate_clean_text(value, "Topic", 2, 100, collapse_ws=True)
+
+    @field_validator("difficulty", mode="before")
+    @classmethod
+    def _check_payload_difficulty(cls, value: Any) -> Any:
+        if value not in ("Easy", "Medium"):
+            raise ValueError("must be 'Easy' or 'Medium'")
+        return value
+
+    @field_validator("questions")
+    @classmethod
+    def _check_questions(cls, value: list[MCQItem]) -> list[MCQItem]:
+        if not (5 <= len(value) <= 10):
+            raise ValueError(f"must contain between 5 and 10 items (got {len(value)})")
+        seen_stems: set[str] = set()
+        for idx, item in enumerate(value, start=1):
+            norm_stem = _collapse_whitespace(item.question_text).lower()
+            if norm_stem in seen_stems:
+                raise ValueError(f"question {idx} duplicates an earlier question_text")
+            seen_stems.add(norm_stem)
+        return value
 
 
-class AttemptEvaluation(BaseModel):
-    """Deterministic scoring summary for a completed quiz attempt."""
+def friendly_errors(exc: ValidationError) -> list[str]:
+    """Convert a Pydantic ValidationError into concise UI-ready error messages."""
+    messages: list[str] = []
+    for err in exc.errors():
+        loc = err.get("loc", ())
+        msg = str(err.get("msg", "Invalid value"))
+        if msg.startswith("Value error, "):
+            msg = msg[len("Value error, ") :]
 
-    score: int = Field(..., ge=0)
-    total_questions: int = Field(..., ge=1)
-    percentage: float = Field(..., ge=0.0, le=100.0)
-    correct_count: int = Field(..., ge=0)
-    incorrect_count: int = Field(..., ge=0)
-    unanswered_count: int = Field(..., ge=0)
-    mastery_badge: str
-    answers: list[AttemptAnswerItem]
-
-
-def get_mastery_badge(percentage: float) -> str:
-    """Map an accuracy percentage (0-100) to the academic mastery tier."""
-    if percentage >= 85.0:
-        return "Mastery"
-    if percentage >= 65.0:
-        return "Proficient"
-    return "Needs Revision"
-
-
-def format_attempt_report_markdown(attempt_details: Mapping[str, Any]) -> str:
-    """Format a complete graded attempt review report as downloadable Markdown."""
-    lines = [
-        f"# QuizForge AI — Attempt Review Report (#{attempt_details['attempt_id']})",
-        "",
-        f"- **Student:** {attempt_details['student_name']}",
-        f"- **Subject:** {attempt_details['subject']}",
-        f"- **Topic:** {attempt_details['topic']}",
-        f"- **Difficulty:** {attempt_details['difficulty']}",
-        f"- **Score:** {attempt_details['score']} / {attempt_details['total_questions']} ({attempt_details['percentage']}%)",
-        f"- **Mastery Tier:** {attempt_details['mastery_badge']}",
-        f"- **Attempted At:** {attempt_details.get('attempted_at', 'N/A')}",
-        "",
-        "---",
-        "",
-        "## Question-by-Question Breakdown",
-        "",
-    ]
-
-    for item in attempt_details.get("review_items", []):
-        if item["is_correct"]:
-            status_label = "CORRECT"
-        elif item["is_unanswered"]:
-            status_label = "UNANSWERED"
+        if not loc:
+            prefix = "Validation"
+        elif len(loc) >= 3 and loc[0] == "questions" and isinstance(loc[1], int):
+            field_label = _FIELD_LABELS.get(str(loc[2]), str(loc[2]))
+            prefix = f"Question {loc[1] + 1} · {field_label}"
         else:
-            status_label = "INCORRECT"
+            last = str(loc[-1])
+            prefix = _FIELD_LABELS.get(last, last.replace("_", " ").title())
 
-        selected_opt = item["selected_option"] or "None"
-        correct_opt = item["correct_option"]
-        lines.extend(
-            [
-                f"### Q{item['question_number']}. {item['question_text']} [{status_label}]",
-                f"- **A:** {item['option_a']}",
-                f"- **B:** {item['option_b']}",
-                f"- **C:** {item['option_c']}",
-                f"- **D:** {item['option_d']}",
-                f"- **Your Answer:** {selected_opt}",
-                f"- **Correct Answer:** {correct_opt}",
-                f"- **Explanation:** {item['explanation']}",
-                "",
-            ]
-        )
-    return "\n".join(lines)
-
-
-def evaluate_quiz_attempt(
-    questions: Sequence[MCQItem | Mapping[str, Any]],
-    selected_answers: Mapping[int | str, str | None],
-) -> AttemptEvaluation:
-    """Score a quiz attempt deterministically from ordered questions and user choices.
-
-    Supports answer maps keyed by `question_id` (int or str) when database rows
-    are passed, or 1-based question index when in-memory `MCQItem` instances are used.
-    """
-    if not questions:
-        raise ValueError("Cannot evaluate an attempt with zero questions.")
-
-    answer_records: list[AttemptAnswerItem] = []
-    correct_count = 0
-    incorrect_count = 0
-    unanswered_count = 0
-
-    for order_idx, item in enumerate(questions, start=1):
-        if isinstance(item, MCQItem):
-            question_id: int | None = None
-            correct_opt = item.correct_option
-        else:
-            raw_qid = item.get("question_id")
-            question_id = int(raw_qid) if raw_qid is not None else None
-            correct_opt = str(item["correct_option"]).strip().upper()
-
-        # Look up by database question_id first, then fall back to 1-based order key.
-        raw_choice: str | None = None
-        if question_id is not None:
-            if question_id in selected_answers:
-                raw_choice = selected_answers[question_id]
-            elif str(question_id) in selected_answers:
-                raw_choice = selected_answers[str(question_id)]
-        if raw_choice is None and order_idx in selected_answers:
-            raw_choice = selected_answers[order_idx]
-        elif raw_choice is None and str(order_idx) in selected_answers:
-            raw_choice = selected_answers[str(order_idx)]
-
-        normalized_choice: OptionChoice | None = None
-        if isinstance(raw_choice, str) and raw_choice.strip():
-            candidate = raw_choice.strip().upper()
-            if candidate not in ("A", "B", "C", "D"):
-                raise ValueError(
-                    f"Invalid selected option '{raw_choice}' for question {order_idx}."
-                )
-            normalized_choice = candidate  # type: ignore[assignment]
-
-        is_unanswered = normalized_choice is None
-        is_correct = normalized_choice == correct_opt
-
-        if is_unanswered:
-            unanswered_count += 1
-        elif is_correct:
-            correct_count += 1
-        else:
-            incorrect_count += 1
-
-        answer_records.append(
-            AttemptAnswerItem(
-                question_id=question_id,
-                question_order=order_idx,
-                selected_option=normalized_choice,
-                correct_option=correct_opt,  # type: ignore[arg-type]
-                is_correct=is_correct,
-                is_unanswered=is_unanswered,
-            )
-        )
-
-    total = len(questions)
-    percentage = round((correct_count / total) * 100.0, 1)
-
-    return AttemptEvaluation(
-        score=correct_count,
-        total_questions=total,
-        percentage=percentage,
-        correct_count=correct_count,
-        incorrect_count=incorrect_count,
-        unanswered_count=unanswered_count,
-        mastery_badge=get_mastery_badge(percentage),
-        answers=answer_records,
-    )
+        formatted = f"{prefix}: {msg}"
+        if formatted not in messages:
+            messages.append(formatted)
+    return messages

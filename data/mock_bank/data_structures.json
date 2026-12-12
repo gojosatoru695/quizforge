@@ -1,0 +1,252 @@
+{
+  "subject": "Data Structures",
+  "aliases": [
+    "dsa",
+    "algorithms and data structures",
+    "data structures and algorithms"
+  ],
+  "Easy": [
+    {
+      "question_text": "What is the time complexity of reading element `arr[i]` by index in a contiguous array?",
+      "option_a": "O(1)",
+      "option_b": "O(log n)",
+      "option_c": "O(n)",
+      "option_d": "O(n log n)",
+      "correct_option": "A",
+      "explanation": "Contiguous arrays compute `base_address + i * element_size` directly in constant O(1) time regardless of array length.",
+      "tags": ["arrays", "big-o"]
+    },
+    {
+      "question_text": "Which linear data structure follows the Last-In, First-Out (LIFO) discipline?",
+      "option_a": "Queue",
+      "option_b": "Stack",
+      "option_c": "Min-Heap",
+      "option_d": "Hash Table",
+      "correct_option": "B",
+      "explanation": "A stack pushes and pops exclusively at its top, so the most recently inserted item is always removed first.",
+      "tags": ["stacks", "linear"]
+    },
+    {
+      "question_text": "Which data structure operates in First-In, First-Out (FIFO) order and naturally supports Breadth-First Search?",
+      "option_a": "Stack",
+      "option_b": "Binary Search Tree",
+      "option_c": "Queue",
+      "option_d": "Priority Heap",
+      "correct_option": "C",
+      "explanation": "A FIFO queue processes elements in arrival order, matching the level-by-level vertex discovery of Breadth-First Search.",
+      "tags": ["queues", "graphs"]
+    },
+    {
+      "question_text": "What is the main advantage of a singly linked list over a fixed-capacity array when inserting at the front?",
+      "option_a": "O(1) random access by integer index",
+      "option_b": "Zero pointer overhead per stored item",
+      "option_c": "Automatic sorting during every insertion",
+      "option_d": "O(1) head insertion by updating pointers without shifting existing elements",
+      "correct_option": "D",
+      "explanation": "Prepending at the head of a linked list updates only the head pointer and new node's next link, whereas an array must shift n items.",
+      "tags": ["linked lists", "big-o"]
+    },
+    {
+      "question_text": "Which Binary Search Tree (BST) traversal visits keys in ascending sorted order?",
+      "option_a": "In-order traversal (Left, Node, Right)",
+      "option_b": "Pre-order traversal (Node, Left, Right)",
+      "option_c": "Post-order traversal (Left, Right, Node)",
+      "option_d": "Breadth-first level-order traversal",
+      "correct_option": "A",
+      "explanation": "By the BST invariant, all left-subtree keys precede the node and right-subtree keys follow it, so in-order traversal produces sorted keys.",
+      "tags": ["trees", "bst"]
+    },
+    {
+      "question_text": "In a binary min-heap, where is the smallest element guaranteed to reside?",
+      "option_a": "At the rightmost leaf node",
+      "option_b": "At the root node",
+      "option_c": "At the leftmost leaf node",
+      "option_d": "At the middle array index",
+      "correct_option": "B",
+      "explanation": "Every parent in a min-heap is less than or equal to its children, forcing the global minimum element to the root.",
+      "tags": ["heaps", "trees"]
+    },
+    {
+      "question_text": "What is the expected average-case time complexity of lookup, insertion, and deletion in a well-sized hash table?",
+      "option_a": "O(n)",
+      "option_b": "O(log n)",
+      "option_c": "O(1)",
+      "option_d": "O(n^2)",
+      "correct_option": "C",
+      "explanation": "A hash function maps keys directly to bucket positions in constant expected time when collisions remain low.",
+      "tags": ["hash tables", "big-o"]
+    },
+    {
+      "question_text": "What precondition is required for Binary Search to work correctly on an array of n numbers?",
+      "option_a": "The array must contain only positive integers",
+      "option_b": "The array length must be a power of 2",
+      "option_c": "All elements must be distinct primes",
+      "option_d": "The array must be sorted in monotonic order",
+      "correct_option": "D",
+      "explanation": "Binary Search halves the search space by comparing the midpoint against the target, which relies on sorted ordering.",
+      "tags": ["sorting", "searching", "arrays"]
+    },
+    {
+      "question_text": "What essential component prevents a recursive function from running until a stack overflow?",
+      "option_a": "A reachable base case that terminates without recursing",
+      "option_b": "A global loop counter variable",
+      "option_c": "Converting all arguments into tuples",
+      "option_d": "Using an adjacency matrix inside the function",
+      "correct_option": "A",
+      "explanation": "Every valid recursion requires a base case and recursive progress toward it so the call stack unwinds cleanly.",
+      "tags": ["recursion", "stacks"]
+    },
+    {
+      "question_text": "Which graph representation uses less memory for a sparse graph with 10,000 vertices and 12,000 edges?",
+      "option_a": "Adjacency Matrix (V x V)",
+      "option_b": "Adjacency List",
+      "option_c": "Dense Bitwise Matrix",
+      "option_d": "Complete Distance Table",
+      "correct_option": "B",
+      "explanation": "An adjacency list stores O(V + E) entries, whereas an adjacency matrix allocates O(V^2) cells regardless of edge sparsity.",
+      "tags": ["graphs", "big-o"]
+    },
+    {
+      "question_text": "Which asymptotic class grows SLOWER as input size `n` increases toward infinity?",
+      "option_a": "O(n^2)",
+      "option_b": "O(n log n)",
+      "option_c": "O(log n)",
+      "option_d": "O(2^n)",
+      "correct_option": "C",
+      "explanation": "Logarithmic growth O(log n) increases far more slowly than linearithmic O(n log n), quadratic O(n^2), or exponential O(2^n).",
+      "tags": ["big-o", "searching"]
+    },
+    {
+      "question_text": "If you push `1`, `2`, `3` onto an empty stack and pop twice, which element remains on top?",
+      "option_a": "3",
+      "option_b": "2",
+      "option_c": "Stack is empty",
+      "option_d": "1",
+      "correct_option": "D",
+      "explanation": "Popping twice removes `3` then `2`, leaving `1` at the top of the LIFO stack.",
+      "tags": ["stacks", "linear"]
+    }
+  ],
+  "Medium": [
+    {
+      "question_text": "Why is appending to a dynamically resizing array (like Python `list`) O(1) amortized despite occasional O(n) resizes?",
+      "option_a": "Doubling capacity spaces out O(n) copies exponentially so total work across n appends sums to O(n)",
+      "option_b": "The OS automatically maps unlimited virtual RAM after every array",
+      "option_c": "Resizing only updates the array's length integer without copying items",
+      "option_d": "Elements are converted into a linked list once capacity fills",
+      "correct_option": "A",
+      "explanation": "Geometric growth (e.g., 2x) causes total copy work `1 + 2 + 4 + ... + n <= 2n` over n appends, averaging O(1) per append.",
+      "tags": ["arrays", "big-o"]
+    },
+    {
+      "question_text": "What is the worst-case lookup complexity in an unbalanced BST formed by inserting sorted keys `1, 2, ..., n`?",
+      "option_a": "O(log n)",
+      "option_b": "O(n)",
+      "option_c": "O(1)",
+      "option_d": "O(n log n)",
+      "correct_option": "B",
+      "explanation": "Inserting sorted keys without balancing produces a degenerate right-leaning chain of height n - 1, degrading searches to O(n).",
+      "tags": ["trees", "bst", "big-o"]
+    },
+    {
+      "question_text": "Which pair of data structures gives O(1) time for both `get` and `put` in an LRU (Least Recently Used) Cache?",
+      "option_a": "Min-Heap + Singly Linked List",
+      "option_b": "Binary Search Tree + Stack",
+      "option_c": "Hash Map (key -> node) + Doubly Linked List",
+      "option_d": "Sorted Array + Queue",
+      "correct_option": "C",
+      "explanation": "The hash map locates cached nodes in O(1), while the doubly linked list moves accessed nodes to the head and evicts the tail in O(1).",
+      "tags": ["hash tables", "linked lists"]
+    },
+    {
+      "question_text": "Why can building a binary heap bottom-up from an unsorted array of n elements finish in O(n) rather than O(n log n)?",
+      "option_a": "Half the elements never enter the heap array",
+      "option_b": "Bottom-up heapify uses a hash index to skip comparisons",
+      "option_c": "Every element moves at most once regardless of tree depth",
+      "option_d": "Most nodes lie near the leaves and require 0 or few sift-down swaps, summing to a convergent linear series",
+      "correct_option": "D",
+      "explanation": "Summing `sum_{h=0}^{log n} (n / 2^{h+1}) * h` bounds total sift-down steps strictly by O(n).",
+      "tags": ["heaps", "big-o", "trees"]
+    },
+    {
+      "question_text": "In an open-addressing hash table, what happens to performance as the load factor approaches 1.0?",
+      "option_a": "Probe sequences grow rapidly due to clustering, degrading lookups toward O(n)",
+      "option_b": "Collisions vanish completely because every slot is filled",
+      "option_c": "Memory usage drops automatically without rehashing",
+      "option_d": "The hash table converts itself into a balanced Red-Black tree",
+      "correct_option": "A",
+      "explanation": "As empty slots become scarce, linear/quadratic probing encounters long contiguous clusters, making rehashing at a lower load factor essential.",
+      "tags": ["hash tables", "big-o"]
+    },
+    {
+      "question_text": "Why does standard Merge Sort always run in O(n log n) worst-case time whereas naive Quicksort can degrade to O(n^2)?",
+      "option_a": "Merge Sort uses zero extra heap or stack memory",
+      "option_b": "Merge Sort always splits the array into equal halves, whereas poor pivots in Quicksort can create 0 vs n-1 partitions",
+      "option_c": "Quicksort cannot sort arrays containing negative integers",
+      "option_d": "Merge Sort skips comparing adjacent elements during the merge step",
+      "correct_option": "B",
+      "explanation": "Guaranteed midpoint splits yield `T(n) = 2T(n/2) + O(n) = O(n log n)`, whereas worst-case pivot choices skew Quicksort recursion to depth n.",
+      "tags": ["sorting", "recursion", "big-o"]
+    },
+    {
+      "question_text": "Why does Dijkstra's shortest-path algorithm fail when a directed graph contains negative edge weights?",
+      "option_a": "Binary heaps cannot store negative floating-point keys",
+      "option_b": "Adjacency lists only represent non-negative weights",
+      "option_c": "It greedily finalizes the closest popped vertex assuming no later path through unvisited nodes can shorten it",
+      "option_d": "Graphs with negative edges cannot be traversed by BFS or DFS",
+      "correct_option": "C",
+      "explanation": "A negative edge traversed later can reduce the path cost to an already-finalized node, breaking Dijkstra's greedy invariant.",
+      "tags": ["graphs", "heaps"]
+    },
+    {
+      "question_text": "How does DFS cycle detection differ on a directed graph compared to an undirected graph?",
+      "option_a": "Directed DFS ignores starting vertices completely",
+      "option_b": "Undirected graphs cannot contain cycles of odd length",
+      "option_c": "Directed DFS sorts edge weights before traversing",
+      "option_d": "Directed DFS must distinguish vertices on the current recursion stack (visiting) from fully finished vertices (visited)",
+      "correct_option": "D",
+      "explanation": "In a directed graph, reaching an already-finished vertex via a cross/forward edge is not a cycle; only a back-edge to the active recursion stack indicates a cycle.",
+      "tags": ["graphs", "recursion", "stacks"]
+    },
+    {
+      "question_text": "How can you implement a FIFO queue using two stacks (`in_stack` and `out_stack`) in O(1) amortized time per operation?",
+      "option_a": "Push onto `in_stack`, and pop from `out_stack`, pouring `in_stack` into `out_stack` only when `out_stack` is empty",
+      "option_b": "Reverse `in_stack` on every single enqueue and dequeue call",
+      "option_c": "Store odd elements in `in_stack` and even elements in `out_stack`",
+      "option_d": "Sort both stacks after each push operation",
+      "correct_option": "A",
+      "explanation": "Each item moves at most once from `in_stack` to `out_stack`, yielding O(1) amortized cost across sequences of enqueues and dequeues.",
+      "tags": ["stacks", "queues", "big-o"]
+    },
+    {
+      "question_text": "What happens in a circular array queue of capacity `k` if `rear` reaches index `k - 1` while slot `0` was freed by an earlier dequeue?",
+      "option_a": "The queue must allocate a new array of size 2k immediately",
+      "option_b": "`rear` wraps around to `(rear + 1) % k` (index 0) in O(1) time without shifting elements",
+      "option_c": "The dequeued slot 0 remains permanently unusable",
+      "option_d": "All items shift left by one position on every dequeue",
+      "correct_option": "B",
+      "explanation": "Modular index arithmetic `(idx + 1) % k` reuses freed front slots in O(1) time until the buffer is genuinely full.",
+      "tags": ["queues", "arrays"]
+    },
+    {
+      "question_text": "Which recursive relation describes the time complexity `T(n)` of Binary Search on a sorted array of size `n`?",
+      "option_a": "T(n) = 2T(n/2) + O(n)",
+      "option_b": "T(n) = T(n - 1) + O(n)",
+      "option_c": "T(n) = T(n/2) + O(1)",
+      "option_d": "T(n) = 2T(n - 1) + O(1)",
+      "correct_option": "C",
+      "explanation": "Binary Search performs O(1) midpoint comparison work and recurses on only one half of size `n/2`, resolving to O(log n).",
+      "tags": ["searching", "recursion", "big-o"]
+    },
+    {
+      "question_text": "In a singly linked list without a tail pointer, what is the worst-case time to remove the LAST node?",
+      "option_a": "O(1)",
+      "option_b": "O(log n)",
+      "option_c": "O(n log n)",
+      "option_d": "O(n), because you must traverse from head to locate the second-to-last node",
+      "correct_option": "D",
+      "explanation": "Even with a tail pointer, updating the predecessor's `next` to `None` in a singly linked list requires traversing O(n) nodes unless the list is doubly linked.",
+      "tags": ["linked lists", "big-o"]
+    }
+  ]
+}

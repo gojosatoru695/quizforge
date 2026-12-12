@@ -1,0 +1,252 @@
+{
+  "subject": "Operating Systems",
+  "aliases": [
+    "os",
+    "operating system",
+    "systems programming"
+  ],
+  "Easy": [
+    {
+      "question_text": "What is the key architectural difference between a process and a thread within the same process?",
+      "option_a": "Processes have isolated virtual address spaces, while peer threads share heap, code, and open files",
+      "option_b": "Threads cannot perform arithmetic without kernel syscalls",
+      "option_c": "Processes always share global variables by default",
+      "option_d": "Threads run only on single-core processors",
+      "correct_option": "A",
+      "explanation": "Each process owns an independent virtual address space, whereas threads inside a process share memory and differ mainly in their stack and registers.",
+      "tags": ["processes", "threads"]
+    },
+    {
+      "question_text": "What is a deadlock in an operating system?",
+      "option_a": "When a CPU fan stops spinning due to overheating",
+      "option_b": "A permanent standstill where a set of processes each wait for resources held by others in the set",
+      "option_c": "When a file is deleted before its parent directory closes",
+      "option_d": "A rapid burst of hardware timer interrupts",
+      "correct_option": "B",
+      "explanation": "In a deadlock, none of the blocked processes can make progress because every process holds a resource needed by another waiting process.",
+      "tags": ["deadlock", "synchronisation"]
+    },
+    {
+      "question_text": "Which synchronization primitive grants mutual exclusion so at most one thread enters a critical section at a time?",
+      "option_a": "Page Table",
+      "option_b": "Round-Robin Queue",
+      "option_c": "Mutex",
+      "option_d": "Inode",
+      "correct_option": "C",
+      "explanation": "A mutex (mutual exclusion lock) ensures only the thread holding the lock can execute inside the protected critical section.",
+      "tags": ["synchronisation", "threads"]
+    },
+    {
+      "question_text": "Which CPU scheduling algorithm executes ready jobs strictly in arrival order without preemption?",
+      "option_a": "Round-Robin",
+      "option_b": "Shortest Remaining Time First",
+      "option_c": "Multilevel Feedback Queue",
+      "option_d": "First-Come, First-Served (FCFS)",
+      "correct_option": "D",
+      "explanation": "FCFS dispatches each ready process in FIFO arrival order until it completes or blocks for I/O.",
+      "tags": ["scheduling", "processes"]
+    },
+    {
+      "question_text": "Why do user-space programs invoke system calls instead of accessing disk controllers directly?",
+      "option_a": "Hardware access requires privileged kernel mode so the OS can enforce protection and isolation",
+      "option_b": "User programs do not have access to CPU registers at all",
+      "option_c": "System calls bypass the need for RAM completely",
+      "option_d": "Disk controllers only accept HTTP requests from the kernel",
+      "correct_option": "A",
+      "explanation": "A syscall traps safely from unprivileged user mode into kernel mode so the OS validates permissions and mediates shared devices.",
+      "tags": ["system calls", "kernel mode"]
+    },
+    {
+      "question_text": "What abstraction does virtual memory provide to every running process?",
+      "option_a": "Direct physical wiring to L1 CPU cache lines",
+      "option_b": "A private, contiguous logical address space decoupled from fragmented physical RAM",
+      "option_c": "Unlimited zero-latency SSD registers",
+      "option_d": "Automatic sharing of all pointers across separate programs",
+      "correct_option": "B",
+      "explanation": "Virtual memory maps each process's virtual pages through page tables and the MMU to physical RAM frames or swap space.",
+      "tags": ["virtual memory", "paging"]
+    },
+    {
+      "question_text": "In paged virtual memory, what is the fixed-size unit of physical RAM that holds a virtual page?",
+      "option_a": "Sector",
+      "option_b": "Segment",
+      "option_c": "Page Frame",
+      "option_d": "Inode",
+      "correct_option": "C",
+      "explanation": "Virtual address space is divided into pages, and physical RAM is partitioned into matching-size page frames.",
+      "tags": ["paging", "virtual memory"]
+    },
+    {
+      "question_text": "What does a page replacement algorithm such as LRU (Least Recently Used) decide?",
+      "option_a": "Which CPU thread gets the next time slice",
+      "option_b": "Which network socket receives incoming packets",
+      "option_c": "Which user account owns a newly created file",
+      "option_d": "Which resident RAM frame to evict when a page fault occurs and memory is full",
+      "correct_option": "D",
+      "explanation": "When no free RAM frames exist during a page fault, the page replacement policy chooses a victim page to swap out.",
+      "tags": ["page replacement", "virtual memory", "paging"]
+    },
+    {
+      "question_text": "In Unix-like file systems, what metadata structure stores a file's permissions, size, timestamps, and block pointers?",
+      "option_a": "Inode",
+      "option_b": "TLB Entry",
+      "option_c": "Mutex",
+      "option_d": "Semaphore",
+      "correct_option": "A",
+      "explanation": "Each file is represented by an inode holding metadata and disk-block pointers, while directory entries map filenames to inode numbers.",
+      "tags": ["file systems", "kernel mode"]
+    },
+    {
+      "question_text": "What is the primary purpose of a hardware interrupt?",
+      "option_a": "To terminate every running user process immediately",
+      "option_b": "To notify the CPU asynchronously that an external device or timer needs immediate kernel attention",
+      "option_c": "To flush all CPU caches permanently",
+      "option_d": "To reformat secondary storage partitions",
+      "correct_option": "B",
+      "explanation": "Interrupts let devices signal I/O completion or timer ticks asynchronously without the CPU wasting cycles busy-polling.",
+      "tags": ["interrupts", "kernel mode"]
+    },
+    {
+      "question_text": "Which mechanism is a classic Inter-Process Communication (IPC) channel for passing a byte stream between related processes?",
+      "option_a": "Page Fault",
+      "option_b": "Context Switch",
+      "option_c": "Pipe",
+      "option_d": "Program Counter",
+      "correct_option": "C",
+      "explanation": "A POSIX pipe provides a unidirectional kernel buffer enabling one process's standard output to flow into another's standard input.",
+      "tags": ["ipc", "processes", "system calls"]
+    },
+    {
+      "question_text": "Which strategy prevents deadlocks by forcing every thread to acquire multiple locks in a single global order?",
+      "option_a": "Spooling",
+      "option_b": "Busy polling",
+      "option_c": "Round-Robin slicing",
+      "option_d": "Lock ordering (breaking circular wait)",
+      "correct_option": "D",
+      "explanation": "Acquiring locks strictly in ascending order makes a cycle in the resource-allocation wait graph impossible, breaking circular wait.",
+      "tags": ["deadlock", "synchronisation"]
+    }
+  ],
+  "Medium": [
+    {
+      "question_text": "Which four Coffman conditions must ALL hold simultaneously for a resource deadlock to occur?",
+      "option_a": "Mutual Exclusion, Hold and Wait, No Preemption, Circular Wait",
+      "option_b": "Priority Inversion, Thrashing, Starvation, Race Condition",
+      "option_c": "Paging, Swapping, Buffering, Spooling",
+      "option_d": "Context Switching, Interrupts, Preemption, Polling",
+      "correct_option": "A",
+      "explanation": "Deadlock requires mutual exclusion, holding one resource while waiting for another, non-preemptible resources, and a circular wait cycle.",
+      "tags": ["deadlock", "synchronisation"]
+    },
+    {
+      "question_text": "How does the Banker's Algorithm avoid deadlocks?",
+      "option_a": "It kills every process that requests more than one lock",
+      "option_b": "It simulates each resource allocation beforehand and grants requests only if the resulting state remains safe",
+      "option_c": "It disables mutual exclusion on hardware printers",
+      "option_d": "It converts all mutexes into non-blocking spinlocks",
+      "correct_option": "B",
+      "explanation": "Using declared maximum resource needs, Banker's Algorithm checks whether a safe completion sequence still exists before granting a request.",
+      "tags": ["deadlock", "scheduling"]
+    },
+    {
+      "question_text": "If Process A locks `Mutex_1` then requests `Mutex_2` while Process B locks `Mutex_2` then requests `Mutex_1`, what breaks the deadlock?",
+      "option_a": "Increasing CPU clock speed",
+      "option_b": "Replacing both processes with user-level threads",
+      "option_c": "Requiring both processes to acquire `Mutex_1` before `Mutex_2`",
+      "option_d": "Disabling virtual memory paging",
+      "correct_option": "C",
+      "explanation": "Enforcing a consistent lock acquisition hierarchy eliminates circular wait, guaranteeing neither process blocks in opposite order.",
+      "tags": ["deadlock", "synchronisation"]
+    },
+    {
+      "question_text": "What causes severe 'thrashing' in a virtual memory system?",
+      "option_a": "Idle CPU cores entering low-power sleep states",
+      "option_b": "Using a small time quantum in single-process batch jobs",
+      "option_c": "Writing sequential logs through buffered pipes",
+      "option_d": "Combined working sets exceeding physical RAM, forcing constant page faults and swap disk I/O",
+      "correct_option": "D",
+      "explanation": "When active processes lack enough RAM frames for their working sets, the OS spends almost all time paging instead of executing user code.",
+      "tags": ["virtual memory", "page replacement", "paging"]
+    },
+    {
+      "question_text": "Why do modern 64-bit operating systems use multi-level (radix) page tables instead of a single flat page table per process?",
+      "option_a": "A flat table for a sparse 64-bit address space would consume gigabytes or terabytes of contiguous RAM per process",
+      "option_b": "Flat page tables cannot store read-only permission bits",
+      "option_c": "Multi-level tables eliminate the need for an MMU or TLB",
+      "option_d": "Single-level page tables prohibit dynamic heap allocation",
+      "correct_option": "A",
+      "explanation": "Multi-level page tables allocate lower-level directory pages lazily only for virtual address ranges actually used by the process.",
+      "tags": ["paging", "virtual memory"]
+    },
+    {
+      "question_text": "Why does FIFO page replacement sometimes suffer from Belady's anomaly whereas LRU does not?",
+      "option_a": "FIFO ignores page dirty bits completely",
+      "option_b": "FIFO lacks the stack inclusion property, so allocating more RAM frames can occasionally raise page faults",
+      "option_c": "LRU swaps pages directly inside CPU registers",
+      "option_d": "FIFO works only for kernel-mode code segments",
+      "correct_option": "B",
+      "explanation": "Stack algorithms like LRU ensure pages cached in `k` frames are a subset of pages cached in `k + 1` frames; FIFO violates this property.",
+      "tags": ["page replacement", "paging", "virtual memory"]
+    },
+    {
+      "question_text": "What happens during a TLB (Translation Lookaside Buffer) miss when the requested virtual page IS valid and resident in RAM?",
+      "option_a": "The OS immediately terminates the process with SIGSEGV",
+      "option_b": "The page must be read back from secondary disk swap",
+      "option_c": "The MMU or kernel walks the page table in memory, loads the physical frame mapping into the TLB, and retries",
+      "option_d": "The CPU switches permanently into real-addressing mode",
+      "correct_option": "C",
+      "explanation": "A TLB miss is merely an address-translation cache miss, resolved via a fast page-table walk rather than a disk page fault.",
+      "tags": ["paging", "virtual memory", "interrupts"]
+    },
+    {
+      "question_text": "Why does Linux use Copy-on-Write (COW) during `fork()`?",
+      "option_a": "To encrypt child process stack variables automatically",
+      "option_b": "To prevent child processes from calling `exec()`",
+      "option_c": "To force parent and child processes to share mutable heap objects permanently",
+      "option_d": "To avoid eagerly duplicating parent memory pages when `fork()` is soon followed by `exec()`",
+      "correct_option": "D",
+      "explanation": "COW marks shared pages read-only and copies a specific frame only upon an actual write, making `fork()` fast and memory-efficient.",
+      "tags": ["processes", "virtual memory", "system calls"]
+    },
+    {
+      "question_text": "What is 'priority inversion' in real-time thread scheduling?",
+      "option_a": "A high-priority thread blocks on a lock held by a low-priority thread that keeps getting preempted by medium-priority threads",
+      "option_b": "The scheduler assigns negative PIDs to daemon processes",
+      "option_c": "User-mode threads run inside ring-0 kernel privileges",
+      "option_d": "Round-Robin increases every thread's time quantum exponentially",
+      "correct_option": "A",
+      "explanation": "Unbounded priority inversion delays the high-priority thread indirectly via unrelated medium-priority work; priority inheritance solves it.",
+      "tags": ["scheduling", "synchronisation", "threads"]
+    },
+    {
+      "question_text": "Why is shared memory generally faster than pipes or message queues for high-throughput local IPC?",
+      "option_a": "Shared memory requires no synchronization primitives at all",
+      "option_b": "Once mapped, communicating processes read and write mapped RAM directly without copying data through kernel buffers on every message",
+      "option_c": "Shared memory bypasses CPU caches completely",
+      "option_d": "Pipes serialize every byte to JSON before delivering it",
+      "correct_option": "B",
+      "explanation": "Pipes copy data from producer space into the kernel and back into consumer space; shared memory avoids repeated user-kernel data copies.",
+      "tags": ["ipc", "virtual memory", "kernel mode"]
+    },
+    {
+      "question_text": "Why do operating systems split interrupt handling into a fast top half and a deferred bottom half?",
+      "option_a": "Because user-space applications cannot call `fork()` during boot",
+      "option_b": "To eliminate virtual memory page tables completely",
+      "option_c": "To acknowledge hardware quickly with interrupts disabled briefly, deferring slower processing so new interrupts aren't missed",
+      "option_d": "To let disk drives execute Python scripts directly",
+      "correct_option": "C",
+      "explanation": "Keeping critical interrupt-disabled sections tiny preserves device responsiveness while deferred work runs safely later.",
+      "tags": ["interrupts", "kernel mode", "scheduling"]
+    },
+    {
+      "question_text": "Why can two hard links in a Unix file system point to the exact same file data, and when is the disk space freed?",
+      "option_a": "Both directory entries copy the file blocks separately; deleting either frees half the space",
+      "option_b": "Hard links point to file paths, and disk blocks free immediately when the first path is unlinked",
+      "option_c": "Hard links store copies inside `/tmp`; space frees on reboot",
+      "option_d": "Both directory entries reference the same inode number, and data blocks free only when the inode's link count reaches 0 and no open file descriptors remain",
+      "correct_option": "D",
+      "explanation": "Unlinking a filename removes only its directory mapping and decrements the inode link count; actual block reclamation waits until link count and open handles hit zero.",
+      "tags": ["file systems", "system calls"]
+    }
+  ]
+}
