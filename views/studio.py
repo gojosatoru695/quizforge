@@ -112,9 +112,10 @@ def _run_generation(req: QuizRequest, *, force_mock: bool) -> None:
 
 
 def _switch_to_mock_and_retry() -> None:
-    """Flip Mock Mode state cleanly before sidebar instantiation and queue retry."""
+    """Explicitly switch user engine preference to Mock Mode and queue retry."""
+    st.session_state["user_engine_pref"] = "Mock Mode"
     st.session_state["use_mock_mode"] = True
-    st.session_state["sidebar_live_toggle"] = False
+    st.session_state["sidebar_engine_mode"] = "Mock Mode"
     studio_err = st.session_state.get("studio_error")
     if studio_err and "request" in studio_err:
         st.session_state["_pending_mock_retry"] = studio_err["request"]
@@ -161,19 +162,34 @@ def _render_empty_state() -> None:
 
 def _engine_caption(force_mock: bool) -> str:
     """Return a concise secret-free explanation of the active generation engine."""
-    if not config.has_live_llm():
+    cfg = config.get_llm_config()
+    cfg_errors = config.validate_llm_config(cfg)
+    if cfg_errors:
         return (
-            "Active engine: MOCK MODE (Demo-Safe) — configure LLM_API_KEY in project root "
-            "`.env` (copied from `.env.example`) to enable Live LLM."
+            f"Active engine: MOCK MODE (Live LLM not configured) — {cfg_errors[0]} "
+            "Open `Setup Live LLM (.env)` in the sidebar to configure credentials."
         )
+    provider = str(cfg["provider_name"])
+    model = config.redact_secret(str(cfg["model"]))
     if force_mock:
         return (
-            "Active engine: MOCK MODE (Demo-Safe) — Live LLM key detected in `.env`; toggle "
-            "Live LLM Mode in sidebar Demo & engine controls when ready."
+            f"Active engine: MOCK MODE (Demo-Safe) — {provider} (`{model}`) is configured in `.env`; "
+            "switch Inference Engine to Live LLM in the sidebar when ready."
+        )
+    conn_res = st.session_state.get("llm_connection_result")
+    if conn_res is not None and getattr(conn_res, "ok", False):
+        return (
+            f"Active engine: LIVE LLM CONNECTED ({provider} · `{model}`) — "
+            "pressing Generate calls your endpoint, validates via Pydantic v2, and saves to SQLite."
+        )
+    if conn_res is not None and not getattr(conn_res, "ok", True):
+        return (
+            f"Active engine: LIVE LLM CONFIGURED ({provider} · `{model}` — last connection test failed). "
+            "Check sidebar diagnostics or switch to Mock Mode."
         )
     return (
-        f"Active engine: LIVE LLM ({config.get_llm_model()}) — pressing Generate calls your "
-        "configured endpoint, validates via Pydantic v2, and saves to SQLite."
+        f"Active engine: LIVE LLM CONFIGURED ({provider} · `{model}`) — "
+        "click Test Connection in the sidebar or press Generate to request live MCQs."
     )
 
 
@@ -192,11 +208,17 @@ def render() -> None:
             }
 
     force_mock = _effective_force_mock()
-    mode_pill = (
-        render_status_pill("MOCK MODE (Demo-Safe)", kind="mock")
-        if force_mock
-        else render_status_pill("LIVE LLM", kind="live")
-    )
+    conn_res = st.session_state.get("llm_connection_result")
+    if not config.has_live_llm():
+        mode_pill = render_status_pill("MOCK MODE (Demo-Safe)", kind="mock")
+    elif force_mock:
+        mode_pill = render_status_pill("MOCK MODE", kind="mock")
+    elif conn_res is not None and getattr(conn_res, "ok", False):
+        mode_pill = render_status_pill("LIVE LLM CONNECTED", kind="valid")
+    elif conn_res is not None and not getattr(conn_res, "ok", True):
+        mode_pill = render_status_pill("CONNECTION FAILED", kind="error")
+    else:
+        mode_pill = render_status_pill("LIVE LLM CONFIGURED", kind="live")
     valid_pill = render_status_pill("PYDANTIC v2 CONTRACT", kind="valid")
 
     st.markdown(

@@ -10,6 +10,7 @@ import streamlit as st
 
 import config
 import db
+import llm_service
 from seed_db import seed_database
 from styles import (
     inject_css,
@@ -29,7 +30,6 @@ WORKSPACE_ITEMS: tuple[tuple[str, str], ...] = (
 
 def _init_session_state() -> None:
     """Initialize required session-state defaults once per session."""
-    has_key = config.has_live_llm()
     defaults: dict[str, Any] = {
         "workspace": "Generate",
         "_prev_workspace": "Generate",
@@ -38,11 +38,13 @@ def _init_session_state() -> None:
         "difficulty": "Easy",
         "_prev_difficulty": "Easy",
         "num_questions": 5,
-        "use_mock_mode": not has_key,
+        "user_engine_pref": None,
         "studio_preset_pills": None,
         "studio_result": None,
         "studio_quiz_id": None,
         "studio_error": None,
+        "llm_connection_result": None,
+        "llm_cfg_fingerprint": None,
         "active_quiz_id": None,
         "arena_loaded_quiz_id": None,
         "arena_started_quiz_ids": set(),
@@ -60,11 +62,6 @@ def _init_session_state() -> None:
         if key not in st.session_state:
             st.session_state[key] = value
 
-    if "sidebar_live_toggle" not in st.session_state:
-        st.session_state["sidebar_live_toggle"] = has_key and not bool(
-            st.session_state.get("use_mock_mode", False)
-        )
-
 
 def _navigate_workspace(target: str) -> None:
     """Switch active workspace cleanly via sidebar navigation callback."""
@@ -72,10 +69,35 @@ def _navigate_workspace(target: str) -> None:
     st.session_state["_prev_workspace"] = target
 
 
-def _sync_live_toggle() -> None:
-    """Keep internal Mock Mode flag synced with the sidebar Live LLM toggle."""
-    live_enabled = bool(st.session_state.get("sidebar_live_toggle", False))
-    st.session_state["use_mock_mode"] = not live_enabled
+def _sync_engine_selector() -> None:
+    """Persist explicit user engine preference across Streamlit reruns."""
+    chosen = st.session_state.get("sidebar_engine_mode")
+    if chosen in ("Live LLM", "Mock Mode"):
+        st.session_state["user_engine_pref"] = chosen
+        st.session_state["use_mock_mode"] = chosen == "Mock Mode"
+        st.session_state["studio_error"] = None
+
+
+def _choose_mock_mode() -> None:
+    """Explicitly switch inference engine preference to Mock Mode."""
+    st.session_state["user_engine_pref"] = "Mock Mode"
+    st.session_state["use_mock_mode"] = True
+    st.session_state["sidebar_engine_mode"] = "Mock Mode"
+    st.session_state["studio_error"] = None
+
+
+def _run_connection_test() -> None:
+    """Execute explicit lightweight provider connection probe only when requested."""
+    st.session_state["llm_connection_result"] = llm_service.test_llm_connection()
+    st.session_state["llm_cfg_fingerprint"] = config.get_llm_config_fingerprint()
+
+
+def _reload_dotenv_config() -> None:
+    """Reload `.env` from project root on explicit user click and clear cached probe."""
+    config.load_project_env(override=True)
+    st.session_state["llm_connection_result"] = None
+    st.session_state["llm_cfg_fingerprint"] = config.get_llm_config_fingerprint()
+    st.session_state["studio_error"] = None
 
 
 def _seed_sample_data() -> None:
@@ -90,8 +112,141 @@ def _seed_sample_data() -> None:
         st.session_state["_pending_seed_error"] = config.redact_secret(str(exc))
 
 
+def _resolve_engine_state(config_valid: bool) -> str:
+    """Compute effective engine mode without permanently locking Mock Mode."""
+    if not config_valid:
+        st.session_state["use_mock_mode"] = True
+        st.session_state["sidebar_engine_mode"] = "Mock Mode"
+        return "Mock Mode"
+
+    # Honor explicit caller overrides (e.g. AppTest setting use_mock_mode=False) when no selector pick was saved.
+    pref = st.session_state.get("user_engine_pref")
+    if pref in ("Live LLM", "Mock Mode"):
+        desired = pref
+    elif st.session_state.get("use_mock_mode") is True:
+        desired = "Mock Mode"
+    else:
+        desired = "Live LLM"
+
+    st.session_state["use_mock_mode"] = desired == "Mock Mode"
+    st.session_state["sidebar_engine_mode"] = desired
+    return desired
+
+
+def _render_inference_engine_sidebar() -> None:
+    """Render sidebar Inference Engine diagnostics, connection test, and selector."""
+    cfg = config.get_llm_config()
+    cfg_errors = config.validate_llm_config(cfg)
+    config_valid = len(cfg_errors) == 0
+
+    current_fp = config.get_llm_config_fingerprint()
+    if st.session_state.get("llm_cfg_fingerprint") != current_fp:
+        st.session_state["llm_cfg_fingerprint"] = current_fp
+        st.session_state["llm_connection_result"] = None
+
+    effective_mode = _resolve_engine_state(config_valid)
+    conn_res: llm_service.ConnectionTestResult | None = st.session_state.get(
+        "llm_connection_result"
+    )
+
+    provider_safe = html.escape(str(cfg["provider_name"]))
+    base_url_safe = html.escape(str(cfg["base_url"]))
+    model_safe = html.escape(config.redact_secret(str(cfg["model"])))
+
+    if not config_valid:
+        pill = render_status_pill("MOCK MODE", kind="mock")
+        summary_html = (
+            f"<strong>Live LLM not configured.</strong><br/>{html.escape(cfg_errors[0])}"
+        )
+    elif conn_res is not None and conn_res.ok:
+        pill = render_status_pill("LIVE LLM CONNECTED", kind="valid")
+        summary_html = (
+            f"Verified: <strong>{provider_safe}</strong> ({conn_res.latency_ms:.0f} ms)<br/>"
+            f"Model: <code>{model_safe}</code>"
+        )
+    elif conn_res is not None and not conn_res.ok:
+        pill = render_status_pill("CONNECTION FAILED", kind="error")
+        summary_html = (
+            f"<strong>{provider_safe} check failed:</strong> {html.escape(conn_res.message)}"
+        )
+    else:
+        pill = render_status_pill("LIVE LLM CONFIGURED", kind="live")
+        summary_html = (
+            f"Provider: <strong>{provider_safe}</strong><br/>"
+            f"Endpoint: <code>{base_url_safe}</code><br/>"
+            f"Model: <code>{model_safe}</code>"
+        )
+
+    st.markdown(
+        f'<div class="oa-nav-label">Inference Engine</div>{pill}'
+        f'<p class="oa-engine-note">{summary_html}</p>',
+        unsafe_allow_html=True,
+    )
+
+    st.radio(
+        "Engine Mode",
+        options=["Live LLM", "Mock Mode"],
+        key="sidebar_engine_mode",
+        disabled=not config_valid,
+        on_change=_sync_engine_selector,
+        help=(
+            "Choose Live LLM (requires valid `.env` credentials) or Demo-Safe Mock Mode."
+            if config_valid
+            else "Live LLM is disabled until valid credentials and model settings exist in `.env`."
+        ),
+    )
+
+    if config_valid:
+        if effective_mode == "Mock Mode":
+            st.caption("Mock Mode selected — click Live LLM above to use your configured endpoint.")
+        st.button(
+            "Test Connection",
+            key="test_connection_btn",
+            type="secondary",
+            width="stretch",
+            on_click=_run_connection_test,
+        )
+        if conn_res is not None and not conn_res.ok:
+            st.markdown(
+                render_alert(
+                    "error",
+                    "Provider Check Failed",
+                    f"{conn_res.message} Troubleshooting: {conn_res.troubleshooting}",
+                ),
+                unsafe_allow_html=True,
+            )
+            if effective_mode != "Mock Mode":
+                st.button(
+                    "Continue using Mock Mode",
+                    key="continue_mock_after_test_fail_btn",
+                    width="stretch",
+                    on_click=_choose_mock_mode,
+                )
+    else:
+        with st.expander("Setup Live LLM (.env)", expanded=False):
+            st.caption(
+                "1. Copy `.env.example` to `.env` in the project root.\n"
+                "2. Set `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL`.\n"
+                "3. Restart Streamlit (or click Reload `.env` below)."
+            )
+            st.caption(
+                "Providers & API Keys:\n"
+                "• OpenAI (`platform.openai.com`)\n"
+                "• Google Gemini (`aistudio.google.com`)\n"
+                "• Groq (`console.groq.com`)\n"
+                "• OpenRouter (`openrouter.ai`)\n"
+                "• NVIDIA NIM (`build.nvidia.com`)"
+            )
+            st.button(
+                "Reload .env",
+                key="reload_dotenv_btn",
+                width="stretch",
+                on_click=_reload_dotenv_config,
+            )
+
+
 def _render_sidebar() -> None:
-    """Render quiet left sidebar navigation, compact engine status, and demo controls."""
+    """Render quiet left sidebar navigation, Inference Engine diagnostics, and demo controls."""
     active_ws = st.session_state.get("workspace") or st.session_state.get(
         "_prev_workspace", "Generate"
     )
@@ -113,45 +268,9 @@ def _render_sidebar() -> None:
                 )
 
         st.divider()
-
-        has_key = config.has_live_llm()
-        use_mock = True if not has_key else bool(st.session_state.get("use_mock_mode", False))
-        if has_key and not use_mock:
-            pill = render_status_pill("LIVE LLM", kind="live")
-            note = f"Active: {html.escape(config.get_llm_model())} via configured `.env` endpoint."
-        elif has_key:
-            pill = render_status_pill("MOCK MODE", kind="mock")
-            note = "Demo override active — Live LLM key configured in `.env`."
-        else:
-            pill = render_status_pill("MOCK MODE", kind="mock")
-            note = "Live LLM disabled — no valid LLM_API_KEY configured."
-
-        st.markdown(
-            f'<div class="oa-nav-label">Engine</div>{pill}'
-            f'<p class="oa-engine-note">{note}</p>',
-            unsafe_allow_html=True,
-        )
+        _render_inference_engine_sidebar()
 
         with st.expander("Demo & engine controls", expanded=False):
-            if has_key:
-                st.toggle(
-                    "Live LLM Mode",
-                    key="sidebar_live_toggle",
-                    on_change=_sync_live_toggle,
-                    help="Turn off to run offline curated & template Mock Mode.",
-                )
-            else:
-                st.toggle(
-                    "Live LLM Mode",
-                    value=False,
-                    disabled=True,
-                    key="sidebar_live_toggle_disabled",
-                    help="Configure a non-placeholder LLM_API_KEY in .env to enable Live LLM.",
-                )
-                st.caption(
-                    "To enable Live LLM: copy `.env.example` to `.env`, set `LLM_API_KEY`, and restart."
-                )
-
             st.button(
                 "Seed Sample Data",
                 key="seed_btn",

@@ -124,10 +124,13 @@ def test_studio_preset_pills_and_disabled_live_toggle_without_api_key() -> None:
     at = _new_app("Generate")
     at.run()
 
-    live_toggle = at.toggle("sidebar_live_toggle_disabled")
-    assert live_toggle.disabled is True
-    assert live_toggle.value is False
+    engine_radio = at.radio("sidebar_engine_mode")
+    assert engine_radio.disabled is True
+    assert engine_radio.value == "Mock Mode"
+    assert engine_radio.options == ["Live LLM", "Mock Mode"]
     assert any(exp.label == "Demo & engine controls" for exp in at.expander)
+    assert any(exp.label == "Setup Live LLM (.env)" for exp in at.expander)
+    assert "Live LLM not configured." in "\n".join(m.value for m in at.sidebar.markdown)
 
     preset_widget = next(
         el for el in at.button_group if getattr(el, "key", None) == "studio_preset_pills"
@@ -138,4 +141,80 @@ def test_studio_preset_pills_and_disabled_live_toggle_without_api_key() -> None:
     assert not at.exception
     assert at.text_input("subject").value == "Operating Systems"
     assert at.text_input("topic").value == "Processes, Deadlocks & Virtual Memory"
+
+
+def test_sidebar_live_engine_selector_persists_and_connection_test_states(
+    monkeypatch,
+) -> None:
+    from llm_service import ConnectionTestResult
+
+    db.init_db()
+    monkeypatch.setenv("LLM_API_KEY", "sk-" + "configured-smoke-key-987654")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+    monkeypatch.setenv("LLM_MODEL", "llama-3.3-70b-versatile")
+
+    probe_calls = {"count": 0, "succeed": True}
+
+    def _fake_probe(*, client=None):
+        probe_calls["count"] += 1
+        if probe_calls["succeed"]:
+            return ConnectionTestResult(
+                ok=True,
+                status="CONNECTED",
+                provider_name="Groq",
+                base_url="https://api.groq.com/openai/v1",
+                model="llama-3.3-70b-versatile",
+                latency_ms=42.0,
+                message="Connected to Groq (llama-3.3-70b-versatile) in 42 ms.",
+            )
+        return ConnectionTestResult(
+            ok=False,
+            status="FAILED",
+            provider_name="Groq",
+            base_url="https://api.groq.com/openai/v1",
+            model="llama-3.3-70b-versatile",
+            latency_ms=15.0,
+            message="Authentication failed for your LLM API key.",
+            detail="[REDACTED]",
+            troubleshooting="Verify LLM_API_KEY.",
+        )
+
+    monkeypatch.setattr("llm_service.test_llm_connection", _fake_probe)
+
+    at = _new_app("Generate")
+    at.run()
+    # Passive reruns must NOT trigger external connection tests automatically.
+    assert probe_calls["count"] == 0
+    assert at.radio("sidebar_engine_mode").disabled is False
+    assert at.radio("sidebar_engine_mode").value == "Live LLM"
+    assert "LIVE LLM CONFIGURED" in "\n".join(m.value for m in at.sidebar.markdown)
+
+    # Explicit Test Connection click succeeds.
+    at.button("test_connection_btn").click()
+    at.run()
+    assert probe_calls["count"] == 1
+    assert "LIVE LLM CONNECTED" in "\n".join(m.value for m in at.sidebar.markdown)
+
+    # Switching engine selector to Mock Mode persists across workspace navigation.
+    at.radio("sidebar_engine_mode").set_value("Mock Mode")
+    at.run()
+    at.button("nav_history").click()
+    at.run()
+    at.button("nav_generate").click()
+    at.run()
+    assert at.radio("sidebar_engine_mode").value == "Mock Mode"
+    assert at.session_state["use_mock_mode"] is True
+    assert probe_calls["count"] == 1  # No extra probe on reruns.
+
+    # Failed Test Connection shows actionable fallback button.
+    at.radio("sidebar_engine_mode").set_value("Live LLM")
+    at.run()
+    probe_calls["succeed"] = False
+    at.button("test_connection_btn").click()
+    at.run()
+    assert "CONNECTION FAILED" in "\n".join(m.value for m in at.sidebar.markdown)
+    at.button("continue_mock_after_test_fail_btn").click()
+    at.run()
+    assert at.radio("sidebar_engine_mode").value == "Mock Mode"
+    assert at.session_state["use_mock_mode"] is True
 

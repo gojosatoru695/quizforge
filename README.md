@@ -12,7 +12,7 @@ An AI-powered quiz generation, assessment delivery, scoring, and SQLite analytic
   3. **History & Review (`views/history.py`):** Track cohort KPIs (`Total Attempts`, `Average Score %`, `Best Subject`, `Quizzes Created`), filter the `Attempts Ledger` by subject or student, inspect question-level rationales, and export attempt Markdown reports.
   4. **Database & Validation Lab (`views/lab.py`):** Audit live SQLite table row counts, foreign-key/CHECK schemas, ER relationships, allowlisted table previews, 6 adversarial Pydantic failure scenarios, and the raw LLM `extract_json` Parser Lab.
 - **Resilient Live LLM + Demo-Safe Mock Mode (`llm_service.py`, `mock_bank.py`):**
-  - **Live LLM Mode:** Connects to any OpenAI-compatible API (`OpenAI`, `Gemini OpenAI-compat`, `Groq`, `OpenRouter`) configured in `.env`, strips accidental Markdown fences, falls back gracefully if `response_format` is unsupported, and executes 1 automatic schema-repair retry on invalid output.
+  - **Live LLM Mode:** Connects cleanly via the official `openai` SDK to **OpenAI**, **Google Gemini (OpenAI-compat)**, **Groq**, **OpenRouter**, **NVIDIA NIM**, or any OpenAI-compatible endpoint configured in `.env`. Features `Test Connection` sidebar diagnostics, JSON mode with automatic parameter fallback, `extract_json()` code-fence isolation, 1-shot schema repair retry, and redacted error mapping.
   - **Mock Mode (Default when no API key is configured):** Uses `120` curated academic MCQs (`12 Easy` + `12 Medium` each across **Python Basics**, **SQL Fundamentals**, **Data Structures**, **Operating Systems**, and **LLM Fundamentals**) with stemmed topic-relevance ranking and seeded option shuffling, plus `20` topic-parameterized fallback templates for arbitrary subjects.
 - **Normalized 5-Table SQLite Database (`db.py`):** Enforces `PRAGMA foreign_keys = ON` on every connection across `quizzes`, `questions`, `attempts`, `attempt_answers`, and `generation_logs` with atomic transactions, cascading deletes, and 3 foreign-key indexes.
 
@@ -38,10 +38,10 @@ ai-quiz-generator/
 ├── styles.py                     # Additive DOM-verified CSS & escaped HTML helpers
 ├── data/mock_bank/               # 5 curated academic JSON banks (120 MCQs total)
 ├── views/                        # studio.py, arena.py, history.py, lab.py
-├── tests/                        # 9 pytest modules (98 tests total)
+├── tests/                        # 9 pytest modules (114 tests total)
 ├── docs/                         # REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
 ├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
-├── prompt_log/                   # Verbatim saved prompts (01–06, 08–12)
+├── prompt_log/                   # Verbatim saved prompts (01–06, 08–13)
 └── screenshots/                  # CAPTURE_GUIDE.md & target directory for submission PNGs
 ```
 
@@ -59,13 +59,35 @@ pip install -r requirements.txt
 ```
 *(macOS/Linux alternative: `python3 -m venv .venv`, `source .venv/bin/activate`, `pip install -r requirements.txt`.)*
 
-### 2. Environment Configuration (Optional Live LLM)
-Copy `.env.example` to `.env`:
+### 2. Environment Configuration (Mock Mode vs Live LLM Setup)
+
+Copy `.env.example` to `.env` in the project root:
 ```powershell
 Copy-Item .env.example .env
 ```
-- **Mock Mode (Zero API Key Required):** Leave `LLM_API_KEY=` blank. QuizForge AI labels itself clearly as **MOCK MODE (Demo-Safe)** and uses curated banks + templates offline.
-- **Live LLM Mode:** Set `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` in `.env` (examples for OpenAI, Google Gemini OpenAI-compat, Groq, and OpenRouter are commented in `.env.example`), then restart the app and enable **Live LLM Mode** under sidebar **Demo & engine controls**. Never commit `.env`.
+
+- **Option A — Mock Mode (No API Key Required):** Leave `LLM_API_KEY` blank or unchanged. QuizForge AI stays in clearly badged **MOCK MODE** (`Live LLM not configured`) and never makes external network calls.
+- **Option B — Enable Live LLM Mode (Step-by-Step Windows Guide):**
+  1. **Obtain an API key** directly from your chosen provider (`OpenAI`, `Google AI Studio`, `Groq`, `OpenRouter`, or `NVIDIA Build`).
+  2. **Open `.env`** in your text editor (`notepad .env` or VS Code).
+  3. **Set `LLM_API_KEY`** to your personal API key (never commit `.env` to Git).
+  4. **Set `LLM_BASE_URL`** to match your provider from the table below.
+  5. **Set `LLM_MODEL`** to a model ID enabled on your account (and optionally `LLM_TIMEOUT_S=45`).
+  6. **Save `.env`**.
+  7. **Restart Streamlit** (`Ctrl+C`, then `.\.venv\Scripts\streamlit.exe run app.py` — or click **Reload .env** inside the sidebar).
+  8. **Select `Live LLM`** under **Inference Engine** in the left sidebar.
+  9. **Click `Test Connection`** to confirm live reachability and authentication (`LIVE LLM CONNECTED`).
+  10. **Generate a real quiz** in **Generate Studio**; if a request ever fails, you can retry or click **Switch to Mock Mode and retry**.
+
+| Provider | `LLM_BASE_URL` | Example `LLM_MODEL` |
+| :--- | :--- | :--- |
+| **OpenAI** | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` |
+| **Groq** | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
+| **OpenRouter** | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
+| **NVIDIA NIM (Nemotron)** | `https://integrate.api.nvidia.com/v1` | `nvidia/llama-3.1-nemotron-70b-instruct` |
+
+> **Cost & Quota Notice:** Live LLM calls use external provider APIs and may incur usage charges subject to your provider's billing rates and rate/token quotas. Never commit `.env` or share API keys in chat/logs.
 
 ### 3. Seed Sample Database (`quiz_app.db`)
 ```powershell
@@ -83,7 +105,7 @@ Open `http://localhost:8501` in your browser.
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-Current baseline: **98 passed** across unit, database, mocking/repair, scoring, UI `AppTest` smoke, and end-to-end tests (`QUIZ_DB_PATH` isolated per test).
+Current suite: **114 passed** across config, schemas, mocking/repair, provider connection diagnostics, SQLite 5-table persistence, scoring, UI `AppTest` smoke, and end-to-end tests (`QUIZ_DB_PATH` isolated per test).
 
 ---
 

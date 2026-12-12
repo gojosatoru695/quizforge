@@ -15,8 +15,11 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 @pytest.fixture(autouse=True)
 def _isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point `QUIZ_DB_PATH` to a fresh temporary SQLite file and clear LLM credentials."""
+    """Point `QUIZ_DB_PATH` to a fresh temporary SQLite file and reset LLM env vars."""
     temp_db = tmp_path / "test_quiz_app.db"
     monkeypatch.setenv("QUIZ_DB_PATH", str(temp_db))
     monkeypatch.setenv("LLM_API_KEY", "")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("LLM_MODEL", "gpt-4o-mini")
+    monkeypatch.setenv("LLM_TIMEOUT_S", "45")
     return temp_db

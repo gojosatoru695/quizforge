@@ -1,21 +1,25 @@
 """Runtime environment configuration for QuizForge AI.
 
-Loads `.env` once via `python-dotenv`, exposes LLM provider settings with safe
-defaults, resolves SQLite DB paths dynamically at call time for test isolation,
-and strictly avoids logging or exposing API secrets.
+Loads `.env` deterministically from the project root regardless of the caller's
+working directory, validates provider configuration, rejects placeholder keys or
+models, resolves SQLite DB paths dynamically for test isolation, and scrubs API
+secrets before logging or returning user-facing errors.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import re
+from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
-load_dotenv(override=False)
-
 _PROJECT_ROOT = Path(__file__).resolve().parent
+_ENV_PATH = _PROJECT_ROOT / ".env"
+
 _DEFAULT_DB_NAME = "quiz_app.db"
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _DEFAULT_MODEL = "gpt-4o-mini"
@@ -30,21 +34,66 @@ _PLACEHOLDER_KEYS = frozenset(
         "your_key_here",
         "sk-your-key",
         "sk-your-api-key",
+        "sk-placeholder",
         "replace_me",
+        "replace-me",
+        "replace_with_your_actual_api_key",
+        "replace-with-your-actual-api-key",
         "changeme",
         "placeholder",
+        "example_key",
+        "dummy_key",
         "none",
         "null",
         "todo",
         "xxx",
+        "xxxx",
+        "xxxxx",
         "api_key_here",
         "insert_key_here",
+        "enter_your_key",
     }
 )
 
+_PLACEHOLDER_MODELS = frozenset(
+    {
+        "your_model",
+        "your-model",
+        "your_model_here",
+        "replace_me",
+        "replace-me",
+        "replace_with_a_supported_model",
+        "replace-with-a-supported-model",
+        "placeholder",
+        "model_here",
+        "none",
+        "null",
+        "xxx",
+        "xxxx",
+    }
+)
+
+_PROVIDER_CATALOG: tuple[tuple[str, str], ...] = (
+    ("api.openai.com", "OpenAI"),
+    ("generativelanguage.googleapis.com", "Google Gemini"),
+    ("api.groq.com", "Groq"),
+    ("openrouter.ai", "OpenRouter"),
+    ("integrate.api.nvidia.com", "NVIDIA NIM"),
+)
+
+
+def load_project_env(*, override: bool = False) -> bool:
+    """Load `.env` from the repository root rather than relying on CWD."""
+    if _ENV_PATH.exists():
+        return bool(load_dotenv(dotenv_path=_ENV_PATH, override=override))
+    return False
+
+
+load_project_env(override=False)
+
 
 def _parse_timeout(raw_value: str | None) -> float:
-    """Parse timeout seconds defensively so malformed env strings cannot crash startup."""
+    """Parse timeout seconds defensively so malformed env strings default safely."""
     if not raw_value:
         return _DEFAULT_TIMEOUT_S
     try:
@@ -54,68 +103,166 @@ def _parse_timeout(raw_value: str | None) -> float:
         return _DEFAULT_TIMEOUT_S
 
 
+def _env_or_module(name: str, module_default: str, fallback: str) -> str:
+    """Read an env variable dynamically at call time while honoring explicit blanks."""
+    if name in os.environ:
+        val = os.environ[name].strip()
+        return val if val else fallback
+    return module_default.strip() or fallback
+
+
 LLM_API_KEY: str = os.getenv("LLM_API_KEY", "").strip()
 LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "").strip() or _DEFAULT_BASE_URL
 LLM_MODEL: str = os.getenv("LLM_MODEL", "").strip() or _DEFAULT_MODEL
 LLM_TIMEOUT_S: float = _parse_timeout(os.getenv("LLM_TIMEOUT_S") or os.getenv("LLM_TIMEOUT_SECONDS"))
 
 
+def get_env_file_path() -> Path:
+    """Return the canonical project-root `.env` path."""
+    return _ENV_PATH
+
+
 def get_llm_api_key() -> str:
-    """Read the active LLM API key from environment (or module setting) at call time."""
+    """Read active LLM API key at call time without printing or caching leaks."""
     if "LLM_API_KEY" in os.environ:
         return os.environ["LLM_API_KEY"].strip()
     return LLM_API_KEY
 
 
 def get_llm_base_url() -> str:
-    """Read the OpenAI-compatible base URL at call time with OpenAI fallback."""
-    env_val = os.getenv("LLM_BASE_URL", "").strip()
-    return env_val or LLM_BASE_URL or _DEFAULT_BASE_URL
+    """Read OpenAI-compatible base URL at call time with safe OpenAI fallback."""
+    return _env_or_module("LLM_BASE_URL", LLM_BASE_URL, _DEFAULT_BASE_URL)
 
 
 def get_llm_model() -> str:
-    """Read the configured LLM model identifier at call time."""
-    env_val = os.getenv("LLM_MODEL", "").strip()
-    return env_val or LLM_MODEL or _DEFAULT_MODEL
+    """Read configured LLM model identifier at call time."""
+    return _env_or_module("LLM_MODEL", LLM_MODEL, _DEFAULT_MODEL)
 
 
 def get_llm_timeout_s() -> float:
-    """Read request timeout in seconds at call time."""
-    env_val = os.getenv("LLM_TIMEOUT_S") or os.getenv("LLM_TIMEOUT_SECONDS")
-    return _parse_timeout(env_val) if env_val else LLM_TIMEOUT_S
+    """Read request timeout in seconds at call time (supports LLM_TIMEOUT_S & legacy alias)."""
+    raw = os.getenv("LLM_TIMEOUT_S")
+    if raw is None:
+        raw = os.getenv("LLM_TIMEOUT_SECONDS")
+    return _parse_timeout(raw) if raw is not None else LLM_TIMEOUT_S
 
 
 def get_db_path() -> Path:
-    """Resolve the SQLite database path at call time so tests can inject a temp DB."""
+    """Resolve SQLite DB path at call time so tests can inject an isolated file."""
     env_path = os.getenv("QUIZ_DB_PATH", "").strip()
     if env_path:
         return Path(env_path)
     return _PROJECT_ROOT / _DEFAULT_DB_NAME
 
 
+def infer_provider_name(base_url: str) -> str:
+    """Map known OpenAI-compatible endpoints to concise provider display names."""
+    host = (urlparse(base_url).netloc or "").lower()
+    for domain, label in _PROVIDER_CATALOG:
+        if domain in host:
+            return label
+    return "OpenAI-Compatible"
+
+
 def _is_placeholder_key(key: str) -> bool:
-    """Reject empty or template placeholder strings copied directly from docs."""
+    """Reject empty strings, repeated filler chars, and documentation placeholders."""
     lowered = key.strip().lower()
     if not lowered or lowered in _PLACEHOLDER_KEYS:
         return True
     if lowered.startswith("<") and lowered.endswith(">"):
         return True
-    if lowered.startswith("your_") or lowered.startswith("your-"):
+    if lowered.startswith(("your_", "your-", "replace_", "replace-", "placeholder", "example_")):
+        return True
+    if re.fullmatch(r"x{3,}|[*._-]{3,}", lowered):
         return True
     return False
 
 
+def _is_placeholder_model(model: str) -> bool:
+    """Reject missing or obvious template placeholder model strings."""
+    lowered = model.strip().lower()
+    if not lowered or lowered in _PLACEHOLDER_MODELS:
+        return True
+    if lowered.startswith("<") and lowered.endswith(">"):
+        return True
+    if lowered.startswith(("your_", "your-", "replace_", "replace-", "placeholder")):
+        return True
+    return False
+
+
+def _is_valid_base_url(base_url: str) -> bool:
+    """Validate that `LLM_BASE_URL` uses HTTP(S) and includes a host."""
+    parsed = urlparse(base_url.strip())
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc.strip())
+
+
+def get_llm_config() -> dict[str, Any]:
+    """Return normalized provider settings (treat `api_key` strictly as internal)."""
+    api_key = get_llm_api_key()
+    base_url = get_llm_base_url()
+    model = get_llm_model()
+    timeout_s = get_llm_timeout_s()
+    return {
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
+        "timeout_s": timeout_s,
+        "provider_name": infer_provider_name(base_url),
+        "env_file_exists": _ENV_PATH.exists(),
+    }
+
+
+def get_llm_config_fingerprint() -> str:
+    """Return a non-reversible digest of current LLM settings for UI state invalidation."""
+    cfg = get_llm_config()
+    raw = f"{cfg['base_url']}|{cfg['model']}|{cfg['timeout_s']}|{cfg['api_key']}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def validate_llm_config(cfg: dict[str, Any] | None = None) -> list[str]:
+    """Return friendly configuration validation errors; empty list means valid."""
+    current = cfg if cfg is not None else get_llm_config()
+    errors: list[str] = []
+
+    api_key = str(current.get("api_key", "") or "").strip()
+    base_url = str(current.get("base_url", "") or "").strip()
+    model = str(current.get("model", "") or "").strip()
+
+    if not api_key:
+        errors.append("LLM_API_KEY is missing. Set a provider key in `.env` and restart Streamlit.")
+    elif _is_placeholder_key(api_key):
+        errors.append("LLM_API_KEY is set to a placeholder string. Replace it with a real API key in `.env`.")
+
+    if not base_url or not _is_valid_base_url(base_url):
+        errors.append("LLM_BASE_URL must be a valid https:// or http:// OpenAI-compatible base URL.")
+
+    if not model or _is_placeholder_model(model):
+        errors.append("LLM_MODEL is invalid or still set to a placeholder. Specify a supported model ID.")
+
+    raw_timeout = os.getenv("LLM_TIMEOUT_S") or os.getenv("LLM_TIMEOUT_SECONDS")
+    if raw_timeout is not None and raw_timeout.strip():
+        try:
+            t_val = float(raw_timeout.strip())
+            if t_val <= 0:
+                errors.append("LLM_TIMEOUT_S must be a positive number of seconds.")
+        except ValueError:
+            errors.append("LLM_TIMEOUT_S must be numeric (e.g., 45).")
+
+    return errors
+
+
 def has_live_llm(api_key: str | None = None) -> bool:
-    """Return True only when a non-empty, non-placeholder LLM API key is configured."""
-    candidate = get_llm_api_key() if api_key is None else api_key.strip()
-    return not _is_placeholder_key(candidate)
+    """Return True only when Live LLM credentials, URL, and model pass validation."""
+    if api_key is not None:
+        return not _is_placeholder_key(api_key.strip())
+    return len(validate_llm_config()) == 0
 
 
 def redact_secret(text: str, api_key: str | None = None) -> str:
-    """Scrub API keys and bearer tokens before logging or rendering error details."""
-    sanitized = text
+    """Scrub API keys and bearer credentials before logging or displaying diagnostics."""
+    sanitized = str(text)
     active_key = get_llm_api_key() if api_key is None else api_key.strip()
-    if active_key:
+    if active_key and not _is_placeholder_key(active_key):
         sanitized = sanitized.replace(active_key, "[REDACTED]")
     sanitized = re.sub(
         r"(Bearer\s+)[A-Za-z0-9._-]+",
@@ -124,7 +271,7 @@ def redact_secret(text: str, api_key: str | None = None) -> str:
         flags=re.IGNORECASE,
     )
     sanitized = re.sub(
-        r"\b(?:sk|AIza|gsk_|or-)[A-Za-z0-9_-]{8,}\b",
+        r"\b(?:sk|AIza|gsk_|or-|nvapi-|xai-)[A-Za-z0-9_-]{8,}\b",
         "[REDACTED]",
         sanitized,
     )
