@@ -13,11 +13,12 @@ import scoring
 from seed_db import seed_database
 from styles import (
     render_alert,
-    render_hero,
     render_kpi_card,
+    render_kpi_grid,
+    render_page_header,
     render_progress_bar,
+    render_results_summary,
     render_review_card,
-    render_score_ring,
     render_status_pill,
 )
 
@@ -55,10 +56,10 @@ def _keep_history_filter() -> None:
 def render() -> None:
     """Render Workspace 3 (History & Review)."""
     st.markdown(
-        render_hero(
+        render_page_header(
             title="History & Review Analytics",
-            subtitle="Inspect cohort metrics, filter past attempts by subject or student, review missed questions, and export Markdown reports.",
-            eyebrow="WORKSPACE 03 · HISTORY & REVIEW",
+            subtitle="Inspect cohort performance, filter past attempts, review missed questions, and export Markdown reports.",
+            eyebrow="HISTORY & REVIEW",
             pills_html=render_status_pill("SQLITE ANALYTICS", kind="valid"),
         ),
         unsafe_allow_html=True,
@@ -72,44 +73,34 @@ def render() -> None:
             unsafe_allow_html=True,
         )
         return
-    k1, k2, k3, k4 = st.columns(4, gap="medium")
-    with k1:
-        st.markdown(
-            render_kpi_card("Total Attempts", str(stats["total_attempts"]), accent="indigo"),
-            unsafe_allow_html=True,
-        )
-    with k2:
-        st.markdown(
-            render_kpi_card(
-                "Average Score %",
-                f"{stats['avg_percentage']:.1f}%",
-                hint=f"Peak: {stats['best_percentage']:.1f}%",
-                accent="mint",
-            ),
-            unsafe_allow_html=True,
-        )
-    with k3:
-        best_hint = (
-            f"Avg {stats['best_subject_avg']:.1f}%"
-            if stats["total_attempts"] > 0
-            else "No attempts yet"
-        )
-        st.markdown(
-            render_kpi_card("Best Subject", str(stats["best_subject"]), hint=best_hint, accent="amber"),
-            unsafe_allow_html=True,
-        )
-    with k4:
-        st.markdown(
-            render_kpi_card(
-                "Quizzes Created",
-                str(stats["quizzes_created"]),
-                hint=f"{stats['total_questions']} total questions",
-                accent="slate",
-            ),
-            unsafe_allow_html=True,
-        )
 
-    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    best_hint = (
+        f"Avg {stats['best_subject_avg']:.1f}%"
+        if stats["total_attempts"] > 0
+        else "No attempts yet"
+    )
+    st.markdown(
+        render_kpi_grid(
+            [
+                render_kpi_card("Attempts", str(stats["total_attempts"]), accent="indigo"),
+                render_kpi_card(
+                    "Avg Score",
+                    f"{stats['avg_percentage']:.1f}%",
+                    hint=f"Peak: {stats['best_percentage']:.1f}%",
+                    accent="mint",
+                ),
+                render_kpi_card("Top Subject", str(stats["best_subject"]), hint=best_hint, accent="amber"),
+                render_kpi_card(
+                    "Quizzes",
+                    str(stats["quizzes_created"]),
+                    hint=f"{stats['total_questions']} questions",
+                    accent="slate",
+                ),
+            ],
+            cols=4,
+        ),
+        unsafe_allow_html=True,
+    )
 
     try:
         attempts = db.get_all_attempts()
@@ -264,32 +255,19 @@ def render() -> None:
 
     st.markdown(f"### Attempt #{selected_attempt_id} · Detailed Question Review")
 
-    d_ring, d1, d2, d3, d4 = st.columns([1.4, 0.9, 0.9, 0.9, 0.9], gap="small")
-    with d_ring:
-        st.markdown(
-            render_score_ring(details["percentage"], details["tier"]),
-            unsafe_allow_html=True,
-        )
-    with d1:
-        st.markdown(
-            render_kpi_card("Student", str(details["student_name"]), hint=str(details["attempted_at_local"]), accent="indigo"),
-            unsafe_allow_html=True,
-        )
-    with d2:
-        st.markdown(
-            render_kpi_card("Correct", str(details["correct"]), hint=f"of {details['total_questions']}", accent="mint"),
-            unsafe_allow_html=True,
-        )
-    with d3:
-        st.markdown(
-            render_kpi_card("Incorrect", str(details["incorrect"]), accent="rose"),
-            unsafe_allow_html=True,
-        )
-    with d4:
-        st.markdown(
-            render_kpi_card("Unanswered", str(details["unanswered"]), accent="amber"),
-            unsafe_allow_html=True,
-        )
+    st.markdown(
+        render_results_summary(
+            details["percentage"],
+            details["tier"],
+            [
+                render_kpi_card("Student", str(details["student_name"]), hint=str(details["attempted_at_local"]), accent="indigo"),
+                render_kpi_card("Correct", str(details["correct"]), hint=f"of {details['total_questions']}", accent="mint"),
+                render_kpi_card("Incorrect", str(details["incorrect"]), accent="rose"),
+                render_kpi_card("Unanswered", str(details["unanswered"]), accent="amber"),
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
 
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
     st.markdown(
@@ -317,7 +295,7 @@ def render() -> None:
     with c_dl:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         st.download_button(
-            "Download Review Report (.md)",
+            "Download Report (.md)",
             data=scoring.build_review_markdown(details),
             file_name=f"attempt_{selected_attempt_id}_{_slugify(details['student_name'])}.md",
             mime="text/markdown",

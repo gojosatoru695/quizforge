@@ -14,12 +14,12 @@ import scoring
 from seed_db import seed_database
 from styles import (
     render_alert,
-    render_hero,
     render_kpi_card,
+    render_page_header,
     render_progress_bar,
     render_question_card,
+    render_results_summary,
     render_review_card,
-    render_score_ring,
     render_status_pill,
 )
 
@@ -185,34 +185,20 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
         unsafe_allow_html=True,
     )
 
-    c_ring, c1, c2, c3, c4, c5 = st.columns([1.45, 0.9, 0.9, 0.85, 0.85, 0.95], gap="small")
-    with c_ring:
-        st.markdown(render_score_ring(details["percentage"], tier), unsafe_allow_html=True)
-    with c1:
-        st.markdown(
-            render_kpi_card("Score", f"{details['score']}/{details['total_questions']}", accent="indigo"),
-            unsafe_allow_html=True,
-        )
-    with c2:
-        st.markdown(
-            render_kpi_card("Percentage", f"{details['percentage']:.1f}%", accent=tier_kind),
-            unsafe_allow_html=True,
-        )
-    with c3:
-        st.markdown(
-            render_kpi_card("Correct", str(details["correct"]), accent="mint"),
-            unsafe_allow_html=True,
-        )
-    with c4:
-        st.markdown(
-            render_kpi_card("Incorrect", str(details["incorrect"]), accent="rose"),
-            unsafe_allow_html=True,
-        )
-    with c5:
-        st.markdown(
-            render_kpi_card("Unanswered", str(details["unanswered"]), accent="amber"),
-            unsafe_allow_html=True,
-        )
+    st.markdown(
+        render_results_summary(
+            details["percentage"],
+            tier,
+            [
+                render_kpi_card("Score", f"{details['score']}/{details['total_questions']}", accent="indigo"),
+                render_kpi_card("Percentage", f"{details['percentage']:.1f}%", accent=tier_kind),
+                render_kpi_card("Correct", str(details["correct"]), accent="mint"),
+                render_kpi_card("Incorrect", str(details["incorrect"]), accent="rose"),
+                render_kpi_card("Unanswered", str(details["unanswered"]), accent="amber"),
+            ],
+        ),
+        unsafe_allow_html=True,
+    )
 
     st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
     st.markdown(
@@ -242,7 +228,7 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
     with b1:
         md_report = scoring.build_review_markdown(details)
         st.download_button(
-            "Download Review Report (.md)",
+            "Download Report (.md)",
             data=md_report,
             file_name=f"attempt_{attempt_id}_{_slugify(details['student_name'])}.md",
             mime="text/markdown",
@@ -297,10 +283,10 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
 def render() -> None:
     """Render Workspace 2 (Student Arena)."""
     st.markdown(
-        render_hero(
+        render_page_header(
             title="Student Assessment Arena",
-            subtitle="Complete quizzes in distraction-free Focus Mode or Exam Sheet layout with persistent answers and instant mastery grading.",
-            eyebrow="WORKSPACE 02 · STUDENT ARENA",
+            subtitle="Complete saved quizzes in Focus Mode or Exam Sheet layout with persistent answers and instant grading.",
+            eyebrow="STUDENT ARENA",
             pills_html=render_status_pill("FOCUS & EXAM SHEET", kind="live"),
         ),
         unsafe_allow_html=True,
@@ -435,19 +421,21 @@ def render() -> None:
         current_idx = max(0, min(int(st.session_state.get("arena_q_index", 0)), total_q - 1))
         st.session_state["arena_q_index"] = current_idx
 
-        chip_cols = st.columns(total_q, gap="small")
-        for idx, q in enumerate(questions):
-            qid = int(q["question_id"])
-            marker = "✓" if quiz_answers.get(qid) in ("A", "B", "C", "D") else "•"
-            with chip_cols[idx]:
-                st.button(
-                    f"{idx + 1} {marker}",
-                    key=f"arena_jump_{selected_quiz_id}_{idx}",
-                    type="primary" if idx == current_idx else "secondary",
-                    width="stretch",
-                    on_click=_set_focus_index,
-                    args=(idx,),
-                )
+        for row_start in range(0, total_q, 5):
+            row_end = min(total_q, row_start + 5)
+            chip_cols = st.columns(row_end - row_start, gap="small")
+            for col_idx, idx in enumerate(range(row_start, row_end)):
+                qid = int(questions[idx]["question_id"])
+                marker = "✓" if quiz_answers.get(qid) in ("A", "B", "C", "D") else "•"
+                with chip_cols[col_idx]:
+                    st.button(
+                        f"{idx + 1} {marker}",
+                        key=f"arena_jump_{selected_quiz_id}_{idx}",
+                        type="primary" if idx == current_idx else "secondary",
+                        width="stretch",
+                        on_click=_set_focus_index,
+                        args=(idx,),
+                    )
 
         _render_question_radio(
             selected_quiz_id,

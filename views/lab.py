@@ -16,8 +16,9 @@ from llm_service import extract_json
 from schemas import QuizPayload, friendly_errors
 from styles import (
     render_alert,
-    render_hero,
     render_kpi_card,
+    render_kpi_grid,
+    render_page_header,
     render_status_pill,
 )
 
@@ -193,10 +194,10 @@ def _extract_error_rows(exc: ValidationError, raw_obj: dict[str, Any]) -> list[d
 def render() -> None:
     """Render Workspace 4 (Database & Validation Lab)."""
     st.markdown(
-        render_hero(
+        render_page_header(
             title="Database & Validation Lab",
-            subtitle="Audit live normalized SQLite tables, inspect foreign-key schemas, and verify Pydantic v2 + JSON extraction defenses.",
-            eyebrow="WORKSPACE 04 · DB & VALIDATION LAB",
+            subtitle="Inspect normalized SQLite tables, foreign-key constraints, Pydantic schema failures, and JSON extraction.",
+            eyebrow="DATABASE & VALIDATION LAB",
             pills_html=render_status_pill("PRAGMA FOREIGN_KEYS = ON", kind="valid"),
         ),
         unsafe_allow_html=True,
@@ -223,32 +224,28 @@ def render() -> None:
 
     with st.container(border=True):
         st.markdown("### SQLite Database Overview")
-        m1, m2, m3 = st.columns([1.8, 0.8, 1.0], gap="medium")
-        with m1:
-            st.markdown(
-                render_kpi_card("Database File", db_path.name, hint=str(db_path.resolve()), accent="indigo"),
-                unsafe_allow_html=True,
-            )
-        with m2:
-            st.markdown(
-                render_kpi_card("File Size", size_label, accent="mint"),
-                unsafe_allow_html=True,
-            )
-        with m3:
-            st.markdown(
-                render_kpi_card("Last Modified", modified_label, accent="slate"),
-                unsafe_allow_html=True,
-            )
+        st.markdown(
+            render_kpi_grid(
+                [
+                    render_kpi_card("Database File", db_path.name, hint=str(db_path.resolve()), accent="indigo"),
+                    render_kpi_card("File Size", size_label, accent="mint"),
+                    render_kpi_card("Last Modified", modified_label, accent="slate"),
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
 
-        st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-        c_cols = st.columns(5, gap="small")
         accents = ("indigo", "mint", "amber", "rose", "slate")
-        for col, (tbl, accent) in zip(c_cols, zip(db.ALLOWED_TABLES, accents)):
-            with col:
-                st.markdown(
-                    render_kpi_card(tbl, str(counts[tbl]), accent=accent),
-                    unsafe_allow_html=True,
-                )
+        st.markdown(
+            render_kpi_grid(
+                [
+                    render_kpi_card(tbl, str(counts[tbl]), accent=accent)
+                    for tbl, accent in zip(db.ALLOWED_TABLES, accents)
+                ],
+                cols=5,
+            ),
+            unsafe_allow_html=True,
+        )
 
         with st.expander("Schema Overview (Columns, Types, PK / FK / CHECK)", expanded=False):
             schema_info = db.get_schema_info()

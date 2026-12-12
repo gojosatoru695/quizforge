@@ -92,3 +92,50 @@ def test_live_llm_failure_offers_switch_to_mock_and_retry_without_crash(monkeypa
     assert db.table_counts()["quizzes"] == 1
     assert any("MOCK MODE" in m.value for m in at.markdown)
 
+
+def test_sidebar_navigation_switches_workspaces_with_active_state() -> None:
+    seed_database(reset=False)
+    at = _new_app("Generate")
+    at.run()
+
+    # No duplicate top workspace segmented_control should exist.
+    assert len(at.segmented_control) == 1  # Only Difficulty segmented_control in Studio.
+    assert "studio_preset_pills" in [getattr(el, "key", None) for el in at.button_group]
+
+    nav_pairs = (
+        ("nav_arena", "Student Arena"),
+        ("nav_history", "History & Review"),
+        ("nav_lab", "Database & Validation Lab"),
+        ("nav_generate", "Generate"),
+    )
+    for btn_key, expected_ws in nav_pairs:
+        at.button(btn_key).click()
+        at.run()
+        assert not at.exception
+        assert at.session_state["workspace"] == expected_ws
+        assert at.button(btn_key).proto.type == "primary"
+        for other_key, _other_ws in nav_pairs:
+            if other_key != btn_key:
+                assert at.button(other_key).proto.type == "secondary"
+
+
+def test_studio_preset_pills_and_disabled_live_toggle_without_api_key() -> None:
+    db.init_db()
+    at = _new_app("Generate")
+    at.run()
+
+    live_toggle = at.toggle("sidebar_live_toggle_disabled")
+    assert live_toggle.disabled is True
+    assert live_toggle.value is False
+    assert any(exp.label == "Demo & engine controls" for exp in at.expander)
+
+    preset_widget = next(
+        el for el in at.button_group if getattr(el, "key", None) == "studio_preset_pills"
+    )
+    preset_widget.set_value("Operating Systems")
+    at.run()
+
+    assert not at.exception
+    assert at.text_input("subject").value == "Operating Systems"
+    assert at.text_input("topic").value == "Processes, Deadlocks & Virtual Memory"
+

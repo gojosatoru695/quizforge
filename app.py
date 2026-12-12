@@ -14,29 +14,21 @@ from styles import (
     inject_css,
     render_alert,
     render_sidebar_brand,
-    render_sidebar_counters,
     render_status_pill,
 )
 from views import arena, history, lab, studio
 
-WORKSPACES: tuple[str, ...] = (
-    "Generate",
-    "Student Arena",
-    "History & Review",
-    "Database & Validation Lab",
-)
-
-SIDEBAR_PRESETS: tuple[tuple[str, str, str], ...] = (
-    ("Python Basics", "Functions, Scope & Lists", "preset_python"),
-    ("SQL Fundamentals", "Joins, GROUP BY & ACID", "preset_sql"),
-    ("Data Structures", "Trees, Heaps & Hash Tables", "preset_dsa"),
-    ("Operating Systems", "Processes, Deadlocks & Virtual Memory", "preset_os"),
-    ("LLM Fundamentals", "Attention, RAG & Structured Output", "preset_llm"),
+WORKSPACE_ITEMS: tuple[tuple[str, str], ...] = (
+    ("Generate", "nav_generate"),
+    ("Student Arena", "nav_arena"),
+    ("History & Review", "nav_history"),
+    ("Database & Validation Lab", "nav_lab"),
 )
 
 
 def _init_session_state() -> None:
     """Initialize required session-state defaults once per session."""
+    has_key = config.has_live_llm()
     defaults: dict[str, Any] = {
         "workspace": "Generate",
         "_prev_workspace": "Generate",
@@ -45,7 +37,8 @@ def _init_session_state() -> None:
         "difficulty": "Easy",
         "_prev_difficulty": "Easy",
         "num_questions": 5,
-        "use_mock_mode": not config.has_live_llm(),
+        "use_mock_mode": not has_key,
+        "studio_preset_pills": None,
         "studio_result": None,
         "studio_quiz_id": None,
         "studio_error": None,
@@ -66,14 +59,22 @@ def _init_session_state() -> None:
         if key not in st.session_state:
             st.session_state[key] = value
 
+    if "sidebar_live_toggle" not in st.session_state:
+        st.session_state["sidebar_live_toggle"] = has_key and not bool(
+            st.session_state.get("use_mock_mode", False)
+        )
 
-def _apply_preset(subject: str, topic: str) -> None:
-    """Populate Studio subject/topic inputs via callback and navigate to Generate."""
-    st.session_state["subject"] = subject
-    st.session_state["topic"] = topic
-    st.session_state["studio_error"] = None
-    st.session_state["workspace"] = "Generate"
-    st.session_state["_prev_workspace"] = "Generate"
+
+def _navigate_workspace(target: str) -> None:
+    """Switch active workspace cleanly via sidebar navigation callback."""
+    st.session_state["workspace"] = target
+    st.session_state["_prev_workspace"] = target
+
+
+def _sync_live_toggle() -> None:
+    """Keep internal Mock Mode flag synced with the sidebar Live LLM toggle."""
+    live_enabled = bool(st.session_state.get("sidebar_live_toggle", False))
+    st.session_state["use_mock_mode"] = not live_enabled
 
 
 def _seed_sample_data() -> None:
@@ -88,99 +89,74 @@ def _seed_sample_data() -> None:
         st.session_state["_pending_seed_error"] = config.redact_secret(str(exc))
 
 
-def _keep_valid_workspace() -> None:
-    """Treat segmented_control None deselection as keeping the previous workspace."""
-    if st.session_state.get("workspace") is None:
-        st.session_state["workspace"] = st.session_state.get("_prev_workspace", "Generate")
-    else:
-        st.session_state["_prev_workspace"] = st.session_state["workspace"]
-
-
 def _render_sidebar() -> None:
-    """Render the Control Center sidebar."""
+    """Render quiet left sidebar navigation, compact engine status, and demo controls."""
+    active_ws = st.session_state.get("workspace") or st.session_state.get(
+        "_prev_workspace", "Generate"
+    )
+
     with st.sidebar:
         st.markdown(render_sidebar_brand(), unsafe_allow_html=True)
 
-        has_key = config.has_live_llm()
-        with st.container(border=True):
-            st.markdown("**Inference Engine**")
-            if has_key:
-                use_mock = st.toggle(
-                    "Mock Mode (Demo-Safe)",
-                    key="use_mock_mode",
-                    help="Switch between Live OpenAI-compatible LLM and offline Mock Mode.",
+        st.markdown('<div class="oa-nav-label">Workspaces</div>', unsafe_allow_html=True)
+        with st.container(key="sidebar_nav_group"):
+            for label, widget_key in WORKSPACE_ITEMS:
+                is_active = active_ws == label
+                st.button(
+                    label,
+                    key=widget_key,
+                    type="primary" if is_active else "secondary",
+                    width="stretch",
+                    on_click=_navigate_workspace,
+                    args=(label,),
                 )
-                if use_mock:
-                    st.markdown(render_status_pill("MOCK MODE", kind="mock"), unsafe_allow_html=True)
-                    st.markdown(
-                        render_alert(
-                            "warn",
-                            "Demo-Safe Override",
-                            "Running offline curated & template mock MCQs. Turn off Mock Mode to call Live LLM.",
-                        ),
-                        unsafe_allow_html=True,
-                    )
-                else:
-                    st.markdown(render_status_pill("LIVE LLM", kind="live"), unsafe_allow_html=True)
-                    st.markdown(
-                        render_alert(
-                            "live",
-                            "Live Endpoint Active",
-                            f"Using model `{config.get_llm_model()}` via configured `.env` provider.",
-                        ),
-                        unsafe_allow_html=True,
-                    )
-            else:
-                st.toggle(
-                    "Mock Mode (Demo-Safe)",
-                    value=True,
-                    disabled=True,
-                    key="use_mock_mode_locked",
-                    help="Set a valid LLM_API_KEY in .env to unlock Live LLM mode.",
-                )
-                st.markdown(render_status_pill("MOCK MODE", kind="mock"), unsafe_allow_html=True)
-                st.markdown(
-                    render_alert(
-                        "warn",
-                        "No API Key Detected",
-                        "Running offline Mock Mode. To enable Live LLM, copy `.env.example` to `.env` and set `LLM_API_KEY`.",
-                    ),
-                    unsafe_allow_html=True,
-                )
-
-        st.markdown("**Quick-Fill Presets**")
-        for subj, topic, key in SIDEBAR_PRESETS:
-            st.button(
-                subj,
-                key=key,
-                width="stretch",
-                on_click=_apply_preset,
-                args=(subj, topic),
-            )
 
         st.divider()
-        try:
-            counts = db.table_counts()
-            st.markdown("**Live Database Counters**")
-            st.markdown(
-                render_sidebar_counters(
-                    counts["quizzes"],
-                    counts["questions"],
-                    counts["attempts"],
-                ),
-                unsafe_allow_html=True,
-            )
-        except sqlite3.Error as exc:
-            st.markdown(
-                render_alert("error", "DB Counter Error", str(exc)),
-                unsafe_allow_html=True,
-            )
-        st.button(
-            "Seed Sample Data",
-            key="seed_btn",
-            width="stretch",
-            on_click=_seed_sample_data,
+
+        has_key = config.has_live_llm()
+        use_mock = True if not has_key else bool(st.session_state.get("use_mock_mode", False))
+        if has_key and not use_mock:
+            pill = render_status_pill("LIVE LLM", kind="live")
+            note = f"Active: {config.get_llm_model()} via configured `.env` endpoint."
+        elif has_key:
+            pill = render_status_pill("MOCK MODE", kind="mock")
+            note = "Demo override active — Live LLM key configured in `.env`."
+        else:
+            pill = render_status_pill("MOCK MODE", kind="mock")
+            note = "Live LLM disabled — no valid LLM_API_KEY configured."
+
+        st.markdown(
+            f'<div class="oa-nav-label">Engine</div>{pill}'
+            f'<p class="oa-engine-note">{note}</p>',
+            unsafe_allow_html=True,
         )
+
+        with st.expander("Demo & engine controls", expanded=False):
+            if has_key:
+                st.toggle(
+                    "Live LLM Mode",
+                    key="sidebar_live_toggle",
+                    on_change=_sync_live_toggle,
+                    help="Turn off to run offline curated & template Mock Mode.",
+                )
+            else:
+                st.toggle(
+                    "Live LLM Mode",
+                    value=False,
+                    disabled=True,
+                    key="sidebar_live_toggle_disabled",
+                    help="Configure a non-placeholder LLM_API_KEY in .env to enable Live LLM.",
+                )
+                st.caption(
+                    "To enable Live LLM: copy `.env.example` to `.env`, set `LLM_API_KEY`, and restart."
+                )
+
+            st.button(
+                "Seed Sample Data",
+                key="seed_btn",
+                width="stretch",
+                on_click=_seed_sample_data,
+            )
 
 
 def main() -> None:
@@ -220,17 +196,12 @@ def main() -> None:
 
     _render_sidebar()
 
-    if st.session_state.get("workspace") is None:
-        st.session_state["workspace"] = st.session_state.get("_prev_workspace", "Generate")
-
-    selected_ws = st.segmented_control(
-        "Workspace",
-        options=WORKSPACES,
-        key="workspace",
-        on_change=_keep_valid_workspace,
-        label_visibility="collapsed",
+    active_workspace = st.session_state.get("workspace") or st.session_state.get(
+        "_prev_workspace", "Generate"
     )
-    active_workspace = selected_ws or st.session_state.get("_prev_workspace", "Generate")
+    if active_workspace not in dict(WORKSPACE_ITEMS):
+        active_workspace = "Generate"
+    st.session_state["workspace"] = active_workspace
     st.session_state["_prev_workspace"] = active_workspace
 
     view_map = {

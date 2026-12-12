@@ -1,14 +1,14 @@
 """Obsidian Academic design system: additive CSS and sanitized HTML helpers.
 
-All base colors, sidebar palette, and Google Fonts (`Plus Jakarta Sans` and
-`JetBrains Mono`) are configured in `.streamlit/config.toml`. This module injects
-short additive polish using only `data-testid` hooks verified in Streamlit
-1.68.0's live DOM, and provides single-call, HTML-escaped component helpers.
+Base theme colors, sidebar palette, and Google Fonts (`Plus Jakarta Sans` and
+`JetBrains Mono`) live in `.streamlit/config.toml`. This module injects concise
+additive CSS using `data-testid` hooks verified in Streamlit 1.68.0's live DOM
+and provides pure presentational, HTML-escaped UI helpers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import html
 import re
 import textwrap
@@ -64,115 +64,126 @@ _ACCENT_TO_KIND = {
     "slate": "info",
 }
 
-# Verified against Streamlit 1.68.0 live DOM (stLayoutWrapper, stButtonGroup, stBaseButton-*).
+# Verified against Streamlit 1.68.0 live DOM (stAppViewContainer, stMainBlockContainer,
+# stMain, stSidebar, stLayoutWrapper, stVerticalBlock, stBaseButton-*, stButtonGroup,
+# stRadioGroup, stRadioOption, stTextInputField, stDataFrame).
 _ADDITIVE_CSS = """
 <style>
 :root {
   --bg: #0B0F19;
   --surface: #111827;
-  --border: rgba(255, 255, 255, .08);
+  --border: rgba(255, 255, 255, .10);
   --indigo: #6366F1;
   --mint: #10B981;
   --amber: #F59E0B;
   --rose: #F43F5E;
-  --muted: #94A3B8;
+  --muted: #A5B4C8;
 }
 [data-testid="stAppViewContainer"] {
-  background: radial-gradient(ellipse 85% 45% at 50% -8%, rgba(99, 102, 241, 0.14), transparent 65%), var(--bg);
+  background: radial-gradient(ellipse 80% 42% at 50% -6%, rgba(99, 102, 241, 0.13), transparent 62%), var(--bg);
 }
-[data-testid="stMainBlockContainer"] { max-width: 1240px; padding-top: 1.5rem; padding-bottom: 3rem; }
+[data-testid="stMainBlockContainer"] { max-width: none; width: 100%; padding: 1.25rem 2.25rem 2.75rem; }
+@media (max-width: 1100px) { [data-testid="stMainBlockContainer"] { padding: 1rem 1.25rem 2.25rem; } }
 [data-testid="stSidebar"] { border-right: 1px solid var(--border); }
+[data-testid="stDataFrame"] { max-width: 100%; overflow: hidden; }
 [data-testid="stLayoutWrapper"]:has(> [data-testid="stVerticalBlock"][data-test-wrap="false"]) > [data-testid="stVerticalBlock"] {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 20px 22px;
-  transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; min-width: 0;
 }
-[data-testid="stLayoutWrapper"]:has(> [data-testid="stVerticalBlock"][data-test-wrap="false"]) > [data-testid="stVerticalBlock"]:hover {
-  transform: translateY(-2px);
-  border-color: rgba(99, 102, 241, .55);
-  box-shadow: 0 12px 28px rgba(2, 6, 23, .45);
+[data-testid="stMain"] [data-testid="stBaseButton-primary"] {
+  background: linear-gradient(135deg, var(--indigo) 0%, #4F46E5 100%) !important; color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, .16) !important; box-shadow: 0 4px 16px rgba(99, 102, 241, .28);
+  transition: transform .15s ease, box-shadow .15s ease, filter .15s ease;
 }
-[data-testid="stBaseButton-primary"] {
-  background: linear-gradient(135deg, var(--indigo) 0%, #4F46E5 100%) !important;
-  color: #FFFFFF !important;
-  border: 1px solid rgba(255, 255, 255, .16) !important;
-  box-shadow: 0 6px 20px rgba(99, 102, 241, .30);
-  transition: transform .16s ease, box-shadow .16s ease, filter .16s ease;
+[data-testid="stMain"] [data-testid="stBaseButton-primary"]:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(99, 102, 241, .40); filter: brightness(1.06); }
+[data-testid="stMain"] [data-testid="stBaseButton-secondary"] {
+  background: #161E31 !important; color: #E5E7EB !important; border: 1px solid rgba(255, 255, 255, .16) !important;
+  transition: border-color .15s ease, background .15s ease;
 }
-[data-testid="stBaseButton-primary"]:hover { transform: translateY(-1px); box-shadow: 0 10px 24px rgba(99, 102, 241, .45); filter: brightness(1.06); }
-[data-testid="stBaseButton-secondary"] {
-  background: #161E31 !important;
-  color: #E5E7EB !important;
-  border: 1px solid rgba(255, 255, 255, .14) !important;
-  transition: transform .16s ease, border-color .16s ease, background .16s ease;
+[data-testid="stMain"] [data-testid="stBaseButton-secondary"]:hover { border-color: var(--indigo) !important; background: #1C263E !important; }
+[class*="st-key-sidebar_nav_group"] button { justify-content: flex-start !important; text-align: left !important; padding: 8px 12px !important; border-radius: 10px !important; }
+[class*="st-key-sidebar_nav_group"] [data-testid="stBaseButton-primary"] {
+  background: rgba(99, 102, 241, .18) !important; color: #F8FAFC !important; border: 1px solid rgba(99, 102, 241, .60) !important;
+  box-shadow: inset 3px 0 0 var(--indigo) !important; font-weight: 600 !important;
 }
-[data-testid="stBaseButton-secondary"]:hover { border-color: var(--indigo) !important; background: #1C263E !important; transform: translateY(-1px); }
+[class*="st-key-sidebar_nav_group"] [data-testid="stBaseButton-secondary"] {
+  background: transparent !important; color: #CBD5E1 !important; border: 1px solid transparent !important;
+}
+[class*="st-key-sidebar_nav_group"] [data-testid="stBaseButton-secondary"]:hover { background: rgba(255, 255, 255, .05) !important; color: #F8FAFC !important; border-color: var(--border) !important; }
 [data-testid="stButtonGroup"] button[data-variant="segmented_control"][data-selected="true"] {
-  background: linear-gradient(135deg, rgba(99, 102, 241, .28) 0%, rgba(79, 70, 229, .24) 100%) !important;
-  border-color: var(--indigo) !important;
-  color: #FFFFFF !important;
+  background: rgba(99, 102, 241, .24) !important; border-color: var(--indigo) !important; color: #FFFFFF !important;
 }
 [class*="st-key-quiz_choice_"] [data-testid="stRadioGroup"] { display: flex; flex-direction: column; gap: 10px; width: 100%; }
 [class*="st-key-quiz_choice_"] [data-testid="stRadioOption"] {
-  width: 100%; background: #0E1525; border: 1px solid rgba(255, 255, 255, .10); border-radius: 12px; padding: 14px 18px;
-  transition: transform .15s ease, border-color .15s ease, background .15s ease;
+  width: 100%; background: #0E1525; border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px;
+  transition: border-color .15s ease, background .15s ease;
 }
-[class*="st-key-quiz_choice_"] [data-testid="stRadioOption"]:hover { background: #161F36; border-color: rgba(99, 102, 241, .65); transform: translateY(-1px); }
+[class*="st-key-quiz_choice_"] [data-testid="stRadioOption"]:hover { background: #161F36; border-color: rgba(99, 102, 241, .65); }
 [class*="st-key-quiz_choice_"] [data-testid="stRadioOption"]:has(input:checked) {
   background: rgba(99, 102, 241, .18); border-color: var(--indigo); box-shadow: 0 0 0 1px rgba(99, 102, 241, .50);
 }
-[data-testid="stBaseButton-primary"]:focus-visible,
-[data-testid="stBaseButton-secondary"]:focus-visible,
-[data-testid="stButtonGroup"] button:focus-visible,
-[data-testid="stTextInputField"]:focus-visible { outline: 2px solid var(--indigo) !important; outline-offset: 2px !important; }
-.oa-mono, .oa-pill, .oa-eyebrow, .oa-kpi-label, .oa-q-num, .oa-keycap, .oa-progress-head, .oa-inline-code {
+[data-testid="stBaseButton-primary"]:focus-visible, [data-testid="stBaseButton-secondary"]:focus-visible,
+[data-testid="stButtonGroup"] button:focus-visible, [data-testid="stTextInputField"]:focus-visible {
+  outline: 2px solid var(--indigo) !important; outline-offset: 2px !important;
+}
+.oa-mono, .oa-pill, .oa-eyebrow, .oa-kpi-label, .oa-q-num, .oa-keycap, .oa-progress-head, .oa-inline-code, .oa-opt-tag {
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 }
 .oa-inline-code { background: rgba(99, 102, 241, .16); color: #C7D2FE; padding: 1px 6px; border-radius: 5px; font-size: .88em; }
-.oa-hero { background: linear-gradient(135deg, rgba(17, 24, 39, .96) 0%, rgba(22, 31, 51, .92) 100%); border: 1px solid var(--border); border-radius: 16px; padding: 22px 26px; margin-bottom: 18px; position: relative; overflow: hidden; box-shadow: 0 16px 36px rgba(2, 6, 23, .45); }
-.oa-hero::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--indigo), var(--mint), transparent); }
-.oa-hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.oa-eyebrow { font-size: .72rem; font-weight: 600; letter-spacing: .10em; text-transform: uppercase; color: #A5B4FC; margin-bottom: 6px; }
-.oa-hero-title { font-size: 1.70rem; font-weight: 800; letter-spacing: -.025em; color: #F8FAFC; margin: 0 0 6px 0; line-height: 1.2; }
-.oa-hero-sub { font-size: .94rem; color: var(--muted); margin: 0; max-width: 780px; line-height: 1.5; }
+.oa-sidebar-brand { padding: 4px 2px 12px 2px; border-bottom: 1px solid var(--border); margin-bottom: 12px; }
+.oa-sidebar-title { font-size: 1.15rem; font-weight: 800; color: #F8FAFC; letter-spacing: -.02em; line-height: 1.2; }
+.oa-sidebar-sub { font-size: .80rem; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+.oa-nav-label { font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 4px 0 8px 2px; }
+.oa-header { padding: 0 0 14px 0; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+.oa-header-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.oa-eyebrow { font-size: .78rem; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: #A5B4FC; margin-bottom: 4px; }
+.oa-page-title { font-size: 1.55rem; font-weight: 800; letter-spacing: -.025em; color: #F8FAFC; margin: 0 0 4px 0; line-height: 1.2; }
+.oa-page-sub { font-size: .94rem; color: var(--muted); margin: 0; max-width: 780px; line-height: 1.45; }
 .oa-pill-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.oa-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: .73rem; font-weight: 600; white-space: nowrap; }
-.oa-kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease; }
-.oa-kpi-card:hover { transform: translateY(-2px); border-color: var(--indigo); box-shadow: 0 12px 26px rgba(99, 102, 241, .16); }
-.oa-kpi-label { font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 6px; }
-.oa-kpi-value { font-size: 1.55rem; font-weight: 800; color: #F8FAFC; letter-spacing: -.02em; line-height: 1.15; }
-.oa-kpi-hint { font-size: .79rem; color: var(--muted); margin-top: 5px; }
-.oa-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; margin-bottom: 14px; transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease; }
-.oa-card:hover { transform: translateY(-2px); border-color: rgba(99, 102, 241, .60); box-shadow: 0 12px 28px rgba(2, 6, 23, .45); }
-.oa-q-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.oa-q-num { font-size: .75rem; font-weight: 700; color: #A5B4FC; background: rgba(99, 102, 241, .14); border: 1px solid rgba(99, 102, 241, .35); border-radius: 8px; padding: 4px 10px; }
-.oa-q-text { font-size: 1.02rem; font-weight: 600; color: #F8FAFC; line-height: 1.55; margin-bottom: 12px; }
+.oa-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+.oa-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.oa-kpi-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.oa-kpi-grid.cols-5 { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); }
+@media (max-width: 1180px) { .oa-kpi-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .oa-kpi-grid.cols-4 { grid-template-columns: minmax(0, 1fr); } }
+.oa-results-grid { display: grid; grid-template-columns: minmax(230px, 270px) minmax(0, 1fr); gap: 14px; align-items: stretch; margin-bottom: 12px; }
+.oa-results-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+@media (max-width: 960px) { .oa-results-grid { grid-template-columns: minmax(0, 1fr); } }
+.oa-kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 15px 17px; min-width: 0; transition: border-color .15s ease; }
+.oa-kpi-card:hover { border-color: var(--indigo); }
+.oa-kpi-label { font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 6px; line-height: 1.3; }
+.oa-kpi-value { font-size: 1.48rem; font-weight: 800; color: #F8FAFC; letter-spacing: -.02em; line-height: 1.15; overflow-wrap: anywhere; }
+.oa-kpi-hint { font-size: .82rem; color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; line-height: 1.35; }
+.oa-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; margin-bottom: 14px; transition: border-color .15s ease; }
+.oa-card:hover { border-color: rgba(99, 102, 241, .55); }
+.oa-q-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.oa-q-num { font-size: .78rem; font-weight: 700; color: #A5B4FC; background: rgba(99, 102, 241, .14); border: 1px solid rgba(99, 102, 241, .35); border-radius: 8px; padding: 4px 10px; }
+.oa-q-text { font-size: 1.02rem; font-weight: 600; color: #F8FAFC; line-height: 1.55; margin-bottom: 10px; }
 .oa-opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
-.oa-opt-item { display: flex; align-items: flex-start; gap: 12px; background: #0E1525; border: 1px solid rgba(255, 255, 255, .10); border-radius: 10px; padding: 12px 14px; font-size: .90rem; color: #E5E7EB; line-height: 1.45; }
+.oa-opt-item { display: flex; align-items: flex-start; gap: 12px; background: #0E1525; border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: .92rem; color: #E5E7EB; line-height: 1.45; }
+.oa-opt-body { flex: 1; min-width: 0; }
+.oa-opt-tag { display: inline-block; margin-left: 8px; font-size: .75rem; font-weight: 700; padding: 1px 7px; border-radius: 6px; vertical-align: middle; }
 .oa-opt-item.is-correct { background: rgba(16, 185, 129, .14); border-color: rgba(16, 185, 129, .60); color: #ECFDF5; }
+.oa-opt-item.is-correct .oa-opt-tag { background: rgba(16, 185, 129, .24); color: #6EE7B7; }
 .oa-opt-item.is-wrong { background: rgba(244, 63, 94, .14); border-color: rgba(244, 63, 94, .60); color: #FFF1F2; }
-.oa-keycap { font-size: .75rem; font-weight: 700; width: 26px; min-width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; background: rgba(99, 102, 241, .16); border: 1px solid rgba(99, 102, 241, .35); color: #C7D2FE; flex-shrink: 0; }
-.oa-explanation { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: rgba(99, 102, 241, .09); border-left: 3px solid var(--indigo); font-size: .89rem; color: #CBD5E1; line-height: 1.5; }
-.oa-alert { border-radius: 12px; padding: 14px 18px; margin-bottom: 14px; border: 1px solid var(--border); }
+.oa-opt-item.is-wrong .oa-opt-tag { background: rgba(244, 63, 94, .24); color: #FDA4AF; }
+.oa-keycap { font-size: .78rem; font-weight: 700; width: 26px; min-width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 7px; background: rgba(99, 102, 241, .16); border: 1px solid rgba(99, 102, 241, .35); color: #C7D2FE; flex-shrink: 0; }
+.oa-explanation { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(99, 102, 241, .09); border-left: 3px solid var(--indigo); font-size: .90rem; color: #CBD5E1; line-height: 1.5; }
+.oa-alert { border-radius: 12px; padding: 13px 16px; margin-bottom: 12px; border: 1px solid var(--border); }
 .oa-alert-title { font-weight: 700; font-size: .92rem; margin-bottom: 4px; }
-.oa-alert-body { font-size: .86rem; color: #CBD5E1; line-height: 1.45; }
+.oa-alert-body { font-size: .88rem; color: #CBD5E1; line-height: 1.45; }
 .oa-progress-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; }
-.oa-progress-head { display: flex; justify-content: space-between; font-size: .78rem; color: #CBD5E1; margin-bottom: 8px; }
-.oa-progress-track { width: 100%; height: 8px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .06); }
+.oa-progress-head { display: flex; justify-content: space-between; font-size: .80rem; color: #CBD5E1; margin-bottom: 8px; }
+.oa-progress-track { width: 100%; height: 8px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .08); }
 .oa-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--indigo) 0%, var(--mint) 100%); transition: width .35s ease; }
-.oa-ring-card { display: flex; align-items: center; gap: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
-.oa-sidebar-brand { padding: 14px; border-radius: 14px; background: linear-gradient(145deg, rgba(99, 102, 241, .18), rgba(17, 24, 39, .95)); border: 1px solid rgba(99, 102, 241, .35); margin-bottom: 14px; }
-.oa-mini-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 12px 0; }
-.oa-mini-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 6px; text-align: center; }
+.oa-ring-card { display: flex; align-items: center; gap: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; min-width: 0; }
+.oa-engine-note { font-size: .82rem; color: var(--muted); line-height: 1.4; margin: 6px 0 10px 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
 </style>
 """.strip()
 
 
 def _compact_html(raw: str) -> str:
-    """Dedent, strip blank lines, and left-align HTML for single-call st.markdown."""
+    """Dedent, drop blank lines, and left-align HTML for single-call st.markdown."""
     dedented = textwrap.dedent(raw).strip()
     return "\n".join(line.lstrip() for line in dedented.splitlines() if line.strip())
 
@@ -213,22 +224,22 @@ def render_status_pill(text: str, kind: str = "info") -> str:
     )
 
 
-def render_hero(
+def render_page_header(
     title: str = "QuizForge AI",
     subtitle: str = "Faculty & Student Assessment Studio — structured MCQs with Pydantic v2 validation.",
     eyebrow: str = "OBSIDIAN ACADEMIC",
     pills_html: str = "",
 ) -> str:
-    """Return an editorial hero banner with optional right-aligned status pills."""
+    """Return a compact workspace page header with eyebrow, title, subtitle, and pills."""
     pills_block = f'<div class="oa-pill-row">{pills_html}</div>' if pills_html else ""
     return _compact_html(
         f"""
-        <div class="oa-hero">
-          <div class="oa-hero-top">
+        <div class="oa-header">
+          <div class="oa-header-top">
             <div>
               <div class="oa-eyebrow">{html.escape(eyebrow)}</div>
-              <h1 class="oa-hero-title">{html.escape(title)}</h1>
-              <p class="oa-hero-sub">{_format_rich_text(subtitle)}</p>
+              <h1 class="oa-page-title">{html.escape(title)}</h1>
+              <p class="oa-page-sub">{_format_rich_text(subtitle)}</p>
             </div>
             {pills_block}
           </div>
@@ -237,13 +248,23 @@ def render_hero(
     )
 
 
+def render_hero(
+    title: str = "QuizForge AI",
+    subtitle: str = "Faculty & Student Assessment Studio — structured MCQs with Pydantic v2 validation.",
+    eyebrow: str = "OBSIDIAN ACADEMIC",
+    pills_html: str = "",
+) -> str:
+    """Backwards-compatible alias delegating to the compact `render_page_header`."""
+    return render_page_header(title=title, subtitle=subtitle, eyebrow=eyebrow, pills_html=pills_html)
+
+
 def render_kpi_card(
     label: str,
     value: str,
     hint: str = "",
     accent: str = "indigo",
 ) -> str:
-    """Return a Bento KPI card with top accent stripe and optional hint."""
+    """Return a Bento KPI card with top accent stripe and readable contrast."""
     palette = _kind_style(accent)
     hint_html = f'<div class="oa-kpi-hint">{_format_rich_text(hint)}</div>' if hint else ""
     return _compact_html(
@@ -254,6 +275,26 @@ def render_kpi_card(
           {hint_html}
         </div>
         """
+    )
+
+
+def render_kpi_grid(cards: Sequence[str], *, cols: int = 0) -> str:
+    """Wrap KPI card HTML strings in a responsive CSS Grid that avoids narrow wrapping."""
+    grid_cls = "oa-kpi-grid"
+    if cols == 4:
+        grid_cls = "oa-kpi-grid cols-4"
+    elif cols == 5:
+        grid_cls = "oa-kpi-grid cols-5"
+    inner = "".join(card for card in cards if card)
+    return _compact_html(f'<div class="{grid_cls}">{inner}</div>')
+
+
+def render_results_summary(percentage: float, tier: str, cards: Sequence[str]) -> str:
+    """Render the score ring beside a flexible KPI card grid in a single HTML call."""
+    ring_html = render_score_ring(percentage, tier)
+    inner = "".join(card for card in cards if card)
+    return _compact_html(
+        f'<div class="oa-results-grid">{ring_html}<div class="oa-results-kpis">{inner}</div></div>'
     )
 
 
@@ -278,7 +319,7 @@ def render_question_card(
     show_answer: bool = False,
     show_options: bool = True,
 ) -> str:
-    """Return a bordered question card with flex monospace A/B/C/D option badges."""
+    """Return a bordered question card; keeps answers hidden unless `show_answer=True`."""
     question_text = str(_q_field(q, "question_text"))
     correct_opt = str(_q_field(q, "correct_option")).strip().upper()
     explanation = str(_q_field(q, "explanation") or "")
@@ -286,7 +327,7 @@ def render_question_card(
     diff_kind = "valid" if difficulty == "Easy" else "warn"
     badges = render_status_pill(difficulty, kind=diff_kind)
     if show_answer:
-        badges += " " + render_status_pill(f"Answer: {correct_opt}", kind="valid")
+        badges += " " + render_status_pill(f"✓ Key: {correct_opt}", kind="valid")
 
     options_html = ""
     if show_options:
@@ -295,9 +336,10 @@ def render_question_card(
             opt_val = _q_field(q, f"option_{letter.lower()}")
             is_key = show_answer and letter == correct_opt
             cls = "oa-opt-item is-correct" if is_key else "oa-opt-item"
+            tag = '<span class="oa-opt-tag">✓ Correct</span>' if is_key else ""
             opt_rows.append(
                 f'<div class="{cls}"><span class="oa-keycap">{letter}</span>'
-                f"<span>{_format_rich_text(opt_val)}</span></div>"
+                f'<span class="oa-opt-body">{_format_rich_text(opt_val)}{tag}</span></div>'
             )
         options_html = f'<div class="oa-opt-grid">{"".join(opt_rows)}</div>'
 
@@ -329,7 +371,7 @@ def render_review_card(
     chosen: str | None,
     correct_option: str,
 ) -> str:
-    """Return a graded question review card highlighting chosen vs correct options."""
+    """Return a graded review card with both color accents and explicit text/icon tags."""
     question_text = str(_q_field(q, "question_text"))
     explanation = str(_q_field(q, "explanation") or "")
     norm_chosen = chosen.strip().upper() if isinstance(chosen, str) and chosen.strip() else None
@@ -339,13 +381,13 @@ def render_review_card(
     is_correct = (not is_unanswered) and (norm_chosen == norm_correct)
 
     if is_correct:
-        status_pill = render_status_pill("CORRECT", kind="valid")
+        status_pill = render_status_pill("✓ CORRECT", kind="valid")
         accent = "#10B981"
     elif is_unanswered:
-        status_pill = render_status_pill("UNANSWERED", kind="warn")
+        status_pill = render_status_pill("• UNANSWERED", kind="warn")
         accent = "#F59E0B"
     else:
-        status_pill = render_status_pill("INCORRECT", kind="error")
+        status_pill = render_status_pill("✕ INCORRECT", kind="error")
         accent = "#F43F5E"
 
     chosen_label = f"Chosen: {norm_chosen}" if norm_chosen else "Chosen: Unanswered"
@@ -361,13 +403,20 @@ def render_review_card(
     for letter in ("A", "B", "C", "D"):
         opt_val = _q_field(q, f"option_{letter.lower()}")
         extra_cls = ""
+        tag = ""
         if letter == norm_correct:
             extra_cls = " is-correct"
+            tag = (
+                '<span class="oa-opt-tag">✓ Correct · Your Answer</span>'
+                if is_correct
+                else '<span class="oa-opt-tag">✓ Correct</span>'
+            )
         elif letter == norm_chosen and not is_correct:
             extra_cls = " is-wrong"
+            tag = '<span class="oa-opt-tag">✕ Your Answer</span>'
         opt_rows.append(
             f'<div class="oa-opt-item{extra_cls}"><span class="oa-keycap">{letter}</span>'
-            f"<span>{_format_rich_text(opt_val)}</span></div>"
+            f'<span class="oa-opt-body">{_format_rich_text(opt_val)}{tag}</span></div>'
         )
 
     return _compact_html(
@@ -398,8 +447,8 @@ def render_score_ring(percentage: float, tier: str) -> str:
     return _compact_html(
         f"""
         <div class="oa-ring-card">
-          <svg width="96" height="96" viewBox="0 0 96 96" style="flex-shrink:0;" aria-label="Score ring">
-            <circle cx="48" cy="48" r="{radius}" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="8" />
+          <svg width="92" height="92" viewBox="0 0 96 96" style="flex-shrink:0;" aria-label="Score ring">
+            <circle cx="48" cy="48" r="{radius}" fill="none" stroke="rgba(255,255,255,.10)" stroke-width="8" />
             <circle cx="48" cy="48" r="{radius}" fill="none" stroke="{palette['solid']}" stroke-width="8" stroke-linecap="round" stroke-dasharray="{circumference:.2f}" stroke-dashoffset="{dash_offset:.2f}" transform="rotate(-90 48 48)" />
             <text x="48" y="53" text-anchor="middle" fill="#F8FAFC" font-size="17" font-weight="800" class="oa-mono">{clamped:.0f}%</text>
           </svg>
@@ -432,35 +481,13 @@ def render_progress_bar(completed: int, total: int, label: str = "Progress") -> 
 
 
 def render_sidebar_brand() -> str:
-    """Return the readable QuizForge AI sidebar brand card."""
+    """Return a compact, quiet QuizForge AI header block for the navigation sidebar."""
     return _compact_html(
         """
         <div class="oa-sidebar-brand">
-          <div class="oa-eyebrow" style="margin-bottom:4px;">OBSIDIAN ACADEMIC</div>
-          <div style="font-size:1.22rem;font-weight:800;color:#F8FAFC;letter-spacing:-0.02em;">QuizForge AI</div>
-          <div style="font-size:0.80rem;color:#94A3B8;margin-top:2px;">Faculty &amp; Student Assessment Studio</div>
-        </div>
-        """
-    )
-
-
-def render_sidebar_counters(quizzes: int, questions: int, attempts: int) -> str:
-    """Return three compact SQLite row counters for the Control Center sidebar."""
-    return _compact_html(
-        f"""
-        <div class="oa-mini-grid">
-          <div class="oa-mini-card">
-            <div class="oa-mono" style="font-size:1.05rem;font-weight:700;color:#F8FAFC;">{quizzes}</div>
-            <div style="font-size:0.68rem;color:#94A3B8;text-transform:uppercase;">Quizzes</div>
-          </div>
-          <div class="oa-mini-card">
-            <div class="oa-mono" style="font-size:1.05rem;font-weight:700;color:#F8FAFC;">{questions}</div>
-            <div style="font-size:0.68rem;color:#94A3B8;text-transform:uppercase;">Questions</div>
-          </div>
-          <div class="oa-mini-card">
-            <div class="oa-mono" style="font-size:1.05rem;font-weight:700;color:#F8FAFC;">{attempts}</div>
-            <div style="font-size:0.68rem;color:#94A3B8;text-transform:uppercase;">Attempts</div>
-          </div>
+          <div class="oa-eyebrow" style="margin-bottom:3px;">OBSIDIAN ACADEMIC</div>
+          <div class="oa-sidebar-title">QuizForge AI</div>
+          <div class="oa-sidebar-sub">Faculty &amp; Student Assessment Studio</div>
         </div>
         """
     )

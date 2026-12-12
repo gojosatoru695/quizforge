@@ -17,11 +17,29 @@ from llm_service import GenerationResult, QuizGenerationError, generate_quiz
 from schemas import QuizPayload, QuizRequest, friendly_errors
 from styles import (
     render_alert,
-    render_hero,
     render_kpi_card,
+    render_kpi_grid,
+    render_page_header,
     render_question_card,
     render_status_pill,
 )
+
+STUDIO_PRESETS: dict[str, str] = {
+    "Python Basics": "Functions, Scope & Lists",
+    "SQL Fundamentals": "Joins, GROUP BY & ACID",
+    "Data Structures": "Trees, Heaps & Hash Tables",
+    "Operating Systems": "Processes, Deadlocks & Virtual Memory",
+    "LLM Fundamentals": "Attention, RAG & Structured Output",
+}
+
+
+def _apply_studio_preset() -> None:
+    """Fill Studio Subject and Topic when a quick-fill preset pill is picked."""
+    picked = st.session_state.get("studio_preset_pills")
+    if picked and picked in STUDIO_PRESETS:
+        st.session_state["subject"] = picked
+        st.session_state["topic"] = STUDIO_PRESETS[picked]
+        st.session_state["studio_error"] = None
 
 
 def _slugify(value: str) -> str:
@@ -94,6 +112,7 @@ def _run_generation(req: QuizRequest, *, force_mock: bool) -> None:
 def _switch_to_mock_and_retry() -> None:
     """Flip sidebar Mock Mode toggle before widget instantiation and queue retry."""
     st.session_state["use_mock_mode"] = True
+    st.session_state["sidebar_live_toggle"] = False
     studio_err = st.session_state.get("studio_error")
     if studio_err and "request" in studio_err:
         st.session_state["_pending_mock_retry"] = studio_err["request"]
@@ -107,41 +126,35 @@ def _render_empty_state() -> None:
             render_alert(
                 "info",
                 "Studio Ready — Design Your First Assessment",
-                "Choose a quick-fill preset in the Control Center sidebar or enter any university subject and topic above to generate a schema-validated MCQ quiz.",
+                "Pick a quick-fill subject preset above or enter any university subject and topic to generate a schema-validated MCQ quiz.",
             ),
             unsafe_allow_html=True,
         )
-        c1, c2, c3 = st.columns(3, gap="medium")
-        with c1:
-            st.markdown(
-                render_kpi_card(
-                    "Step 01 · Configure",
-                    "5–10 MCQs",
-                    hint="Easy recall or Medium scenario tracing",
-                    accent="indigo",
-                ),
-                unsafe_allow_html=True,
-            )
-        with c2:
-            st.markdown(
-                render_kpi_card(
-                    "Step 02 · Validate",
-                    "Pydantic v2",
-                    hint="Strict JSON contract + automatic retry",
-                    accent="mint",
-                ),
-                unsafe_allow_html=True,
-            )
-        with c3:
-            st.markdown(
-                render_kpi_card(
-                    "Step 03 · Launch",
-                    "SQLite Sync",
-                    hint="Saved to `quiz_app.db` & ready for students",
-                    accent="amber",
-                ),
-                unsafe_allow_html=True,
-            )
+        st.markdown(
+            render_kpi_grid(
+                [
+                    render_kpi_card(
+                        "Step 01 · Configure",
+                        "5–10 MCQs",
+                        hint="Easy recall or Medium scenario tracing",
+                        accent="indigo",
+                    ),
+                    render_kpi_card(
+                        "Step 02 · Validate",
+                        "Pydantic v2",
+                        hint="Strict JSON contract + automatic retry",
+                        accent="mint",
+                    ),
+                    render_kpi_card(
+                        "Step 03 · Launch",
+                        "SQLite Sync",
+                        hint="Saved to `quiz_app.db` & ready for students",
+                        accent="amber",
+                    ),
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
 
 
 def render() -> None:
@@ -167,10 +180,10 @@ def render() -> None:
     valid_pill = render_status_pill("PYDANTIC v2 CONTRACT", kind="valid")
 
     st.markdown(
-        render_hero(
+        render_page_header(
             title="Faculty Quiz Studio",
-            subtitle="Generate conceptually rigorous undergraduate MCQs backed by Pydantic v2 validation and atomic SQLite persistence.",
-            eyebrow="WORKSPACE 01 · GENERATE",
+            subtitle="Generate schema-validated undergraduate MCQs saved directly to SQLite.",
+            eyebrow="GENERATE STUDIO",
             pills_html=f"{mode_pill} {valid_pill}",
         ),
         unsafe_allow_html=True,
@@ -180,6 +193,13 @@ def render() -> None:
         st.session_state["difficulty"] = st.session_state.get("_prev_difficulty", "Easy")
 
     with st.container(border=True):
+        st.pills(
+            "Quick-Fill Subject Presets",
+            options=list(STUDIO_PRESETS.keys()),
+            selection_mode="single",
+            key="studio_preset_pills",
+            on_change=_apply_studio_preset,
+        )
         col_left, col_right = st.columns([1.35, 1.0], gap="large")
         with col_left:
             subject = st.text_input(
@@ -310,22 +330,16 @@ def render() -> None:
     )
 
     with st.expander("Pydantic JSON & Validation Inspector", expanded=False):
-        k1, k2, k3 = st.columns(3, gap="medium")
-        with k1:
-            st.markdown(
-                render_kpi_card("Status", result.validation_status, accent="mint"),
-                unsafe_allow_html=True,
-            )
-        with k2:
-            st.markdown(
-                render_kpi_card("Attempts", str(result.attempts), hint=f"Model: `{result.model_used}`", accent="indigo"),
-                unsafe_allow_html=True,
-            )
-        with k3:
-            st.markdown(
-                render_kpi_card("Repaired", "Yes" if result.repaired else "No", accent="amber" if result.repaired else "slate"),
-                unsafe_allow_html=True,
-            )
+        st.markdown(
+            render_kpi_grid(
+                [
+                    render_kpi_card("Status", result.validation_status, accent="mint"),
+                    render_kpi_card("Attempts", str(result.attempts), hint=f"Model: `{result.model_used}`", accent="indigo"),
+                    render_kpi_card("Repaired", "Yes" if result.repaired else "No", accent="amber" if result.repaired else "slate"),
+                ]
+            ),
+            unsafe_allow_html=True,
+        )
         st.markdown("**Validated Quiz JSON (`QuizPayload`)**")
         st.code(result.raw_json, language="json")
         st.markdown("**`QuizPayload` Pydantic JSON Schema**")
