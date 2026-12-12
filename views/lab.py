@@ -1,4 +1,4 @@
-"""Workspace 4 — Database Explorer & Interactive Pydantic/Parser Validation Lab."""
+"""Workspace 4 — Database & Validation Lab (Schema, Previews, Validation & Parser)."""
 
 from __future__ import annotations
 
@@ -42,6 +42,20 @@ digraph QuizForgeER {
 }
 """.strip()
 
+_TABLE_ROLES: dict[str, str] = {
+    "quizzes": "Quiz metadata headers (Subject, Topic, Difficulty)",
+    "questions": "Structured MCQs (4 choices, key, explanation)",
+    "attempts": "Student quiz submissions, score & mastery stats",
+    "attempt_answers": "Per-question selections (NULL if unanswered)",
+    "generation_logs": "Engine audit trail (LIVE_LLM / MOCK_MODE / SEED)",
+}
+
+_REQUIRED_INDEXES: tuple[tuple[str, str], ...] = (
+    ("idx_questions_quiz_id", "questions(quiz_id)"),
+    ("idx_attempts_quiz_id", "attempts(quiz_id)"),
+    ("idx_attempt_answers_attempt_id", "attempt_answers(attempt_id)"),
+)
+
 
 def _base_valid_questions(count: int = 5) -> list[dict[str, str]]:
     letters = ("A", "B", "C", "D")
@@ -78,13 +92,13 @@ def _build_fault_payloads() -> dict[str, dict[str, Any]]:
             "difficulty": "Easy",
             "questions": dup_opts,
         },
-        'correct_option "E"': {
+        'Invalid correct_option "E"': {
             "subject": "Python Basics",
             "topic": "Validation Demo",
             "difficulty": "Easy",
             "questions": bad_letter,
         },
-        "Only 4 questions": {
+        "Only 4 questions (min 5)": {
             "subject": "SQL Fundamentals",
             "topic": "Validation Demo",
             "difficulty": "Easy",
@@ -111,18 +125,20 @@ def _build_fault_payloads() -> dict[str, dict[str, Any]]:
     }
 
 
-_GOOD_PARSER_SAMPLE = (
+_GOOD_JSON_SAMPLE = json.dumps(
+    {
+        "subject": "Python Basics",
+        "topic": "Clean JSON Demo",
+        "difficulty": "Easy",
+        "questions": _base_valid_questions(5),
+    },
+    indent=2,
+)
+
+_CODE_FENCED_SAMPLE = (
     "Here is the generated JSON output wrapped in prose and fences:\n"
     "```json\n"
-    + json.dumps(
-        {
-            "subject": "Python Basics",
-            "topic": "Parser Demo",
-            "difficulty": "Easy",
-            "questions": _base_valid_questions(5),
-        },
-        indent=2,
-    )
+    + _GOOD_JSON_SAMPLE
     + "\n```\nHope this helps!"
 )
 
@@ -153,7 +169,7 @@ def _load_parser_sample(sample_text: str) -> None:
 
 
 def _extract_error_rows(exc: ValidationError, raw_obj: dict[str, Any]) -> list[dict[str, str]]:
-    """Build clean error table rows with field path, message, and offending value."""
+    """Build sanitized error rows showing field path, message, and offending value."""
     rows: list[dict[str, str]] = []
     for err in exc.errors():
         loc = err.get("loc", ())
@@ -179,12 +195,12 @@ def _extract_error_rows(exc: ValidationError, raw_obj: dict[str, Any]) -> list[d
                 else f"dict(keys={list(offending.keys())})"
             )
         else:
-            offending_str = repr(offending)
+            offending_str = config.redact_secret(repr(offending))
 
         rows.append(
             {
                 "field_path": path,
-                "message": msg,
+                "message": config.redact_secret(msg),
                 "offending_value": offending_str,
             }
         )
@@ -196,7 +212,7 @@ def render() -> None:
     st.markdown(
         render_page_header(
             title="Database & Validation Lab",
-            subtitle="Inspect normalized SQLite tables, foreign-key constraints, Pydantic schema failures, and JSON extraction.",
+            subtitle="Audit the 5-table SQLite database, inspect foreign-key constraints, preview rows safely, and test Pydantic/parser defenses.",
             eyebrow="DATABASE & VALIDATION LAB",
             pills_html=render_status_pill("PRAGMA FOREIGN_KEYS = ON", kind="valid"),
         ),
@@ -208,11 +224,13 @@ def render() -> None:
         counts = db.table_counts()
     except sqlite3.Error as exc:
         st.markdown(
-            render_alert("error", "Database Error", f"Could not inspect tables: {exc}"),
+            render_alert("error", "Database Error", config.redact_secret(f"Could not inspect tables: {exc}")),
             unsafe_allow_html=True,
         )
         return
-    if db_path.exists():
+
+    exists = db_path.exists()
+    if exists:
         stat = db_path.stat()
         size_label = (
             f"{stat.st_size / 1024:.1f} KB" if stat.st_size >= 1024 else f"{stat.st_size} B"
@@ -223,44 +241,74 @@ def render() -> None:
         modified_label = "Not created"
 
     with st.container(border=True):
-        st.markdown("### SQLite Database Overview")
+        st.markdown("### SQLite Database Status")
         st.markdown(
             render_kpi_grid(
                 [
-                    render_kpi_card("Database File", db_path.name, hint=str(db_path.resolve()), accent="indigo"),
-                    render_kpi_card("File Size", size_label, accent="mint"),
-                    render_kpi_card("Last Modified", modified_label, accent="slate"),
+                    render_kpi_card(
+                        "Connection Status",
+                        "Connected ✓" if exists else "Initialized",
+                        hint=f"Path: `{db_path.resolve()}`",
+                        accent="mint",
+                    ),
+                    render_kpi_card("File Size", size_label, hint=db_path.name, accent="indigo"),
+                    render_kpi_card(
+                        "Last Modified",
+                        modified_label,
+                        hint="PRAGMA foreign_keys = ON",
+                        accent="slate",
+                    ),
                 ]
             ),
             unsafe_allow_html=True,
         )
 
-        accents = ("indigo", "mint", "amber", "rose", "slate")
-        st.markdown(
-            render_kpi_grid(
-                [
-                    render_kpi_card(tbl, str(counts[tbl]), accent=accent)
-                    for tbl, accent in zip(db.ALLOWED_TABLES, accents)
-                ],
-                cols=5,
-            ),
-            unsafe_allow_html=True,
+        count_rows = [
+            {
+                "table": tbl,
+                "row_count": counts[tbl],
+                "purpose": _TABLE_ROLES.get(tbl, ""),
+            }
+            for tbl in db.ALLOWED_TABLES
+        ]
+        st.dataframe(
+            count_rows,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "table": st.column_config.TextColumn("Table"),
+                "row_count": st.column_config.NumberColumn("Rows", format="%d", width="small"),
+                "purpose": st.column_config.TextColumn("Role"),
+            },
         )
 
-        with st.expander("Schema Overview (Columns, Types, PK / FK / CHECK)", expanded=False):
-            schema_info = db.get_schema_info()
-            for tbl, info in schema_info.items():
-                fk_notes = (
-                    ", ".join(
-                        f"{fk['from']} -> {fk['to_table']}.{fk['to_column']} ({fk['on_delete']})"
-                        for fk in info["foreign_keys"]
+        with st.expander("Schema Overview (5 Tables, Columns, PK / FK / CHECK & Indexes)", expanded=False):
+            try:
+                schema_info = db.get_schema_info()
+                for tbl, info in schema_info.items():
+                    fk_notes = (
+                        ", ".join(
+                            f"{fk['from']} -> {fk['to_table']}.{fk['to_column']} ({fk['on_delete']})"
+                            for fk in info["foreign_keys"]
+                        )
+                        or "None"
                     )
-                    or "None"
+                    chk_notes = " | ".join(info["checks"]) or "None"
+                    pk_notes = ", ".join(info["primary_key"]) or "None"
+                    st.markdown(f"**`{tbl}`** — PK: `{pk_notes}` · FK: `{fk_notes}` · CHECK: `{chk_notes}`")
+                    st.dataframe(info["columns"], width="stretch", hide_index=True)
+
+                st.markdown("**Foreign-Key Indexes:**")
+                st.dataframe(
+                    [{"index_name": name, "target": target} for name, target in _REQUIRED_INDEXES],
+                    width="stretch",
+                    hide_index=True,
                 )
-                chk_notes = " | ".join(info["checks"]) or "None"
-                pk_notes = ", ".join(info["primary_key"]) or "None"
-                st.markdown(f"**`{tbl}`** — PK: `{pk_notes}` · FK: `{fk_notes}` · CHECK: `{chk_notes}`")
-                st.dataframe(info["columns"], width="stretch", hide_index=True)
+            except sqlite3.Error as exc:
+                st.markdown(
+                    render_alert("error", "Schema Inspection Failed", config.redact_secret(str(exc))),
+                    unsafe_allow_html=True,
+                )
 
         with st.expander("Entity-Relationship Diagram (5 Tables)", expanded=False):
             try:
@@ -270,44 +318,57 @@ def render() -> None:
                     render_alert("info", "ER Diagram Unavailable", str(exc)),
                     unsafe_allow_html=True,
                 )
+            st.markdown(
+                "**Relationship Map:**\n"
+                "- `quizzes (1)` → `questions (N)` (`ON DELETE CASCADE`)\n"
+                "- `quizzes (1)` → `attempts (N)` (`ON DELETE CASCADE`)\n"
+                "- `quizzes (1)` → `generation_logs (N)` (`ON DELETE CASCADE`)\n"
+                "- `attempts (1)` & `questions (1)` → `attempt_answers (N)` (`ON DELETE CASCADE`, composite PK `(attempt_id, question_id)`)"
+            )
 
         st.markdown("#### Live Table Preview")
         p1, p2 = st.columns([1.8, 0.8], gap="medium")
         with p1:
             selected_table = st.selectbox(
-                "Inspect SQLite Table",
+                "Inspect SQLite Table (Allowlisted)",
                 options=list(db.ALLOWED_TABLES),
                 key="lab_table_select",
             )
         with p2:
             row_limit = st.number_input(
                 "Row Limit",
-                min_value=10,
+                min_value=5,
                 max_value=200,
                 value=50,
-                step=10,
+                step=5,
                 key="lab_row_limit",
             )
 
-        rows = db.get_table_preview(selected_table, limit=int(row_limit))
-        if rows:
-            st.dataframe(rows, width="stretch", hide_index=True)
-        else:
+        try:
+            rows = db.get_table_preview(selected_table, limit=int(row_limit))
+            if rows:
+                st.dataframe(rows, width="stretch", hide_index=True)
+            else:
+                st.markdown(
+                    render_alert(
+                        "info",
+                        f"Empty Table: {selected_table}",
+                        f"Table `{selected_table}` currently contains 0 rows.",
+                    ),
+                    unsafe_allow_html=True,
+                )
+        except (sqlite3.Error, ValueError) as exc:
             st.markdown(
-                render_alert(
-                    "info",
-                    f"Empty Table: {selected_table}",
-                    f"Table `{selected_table}` currently contains 0 rows.",
-                ),
+                render_alert("error", "Preview Error", config.redact_secret(str(exc))),
                 unsafe_allow_html=True,
             )
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
     with st.container(border=True):
-        st.markdown("### Validation Lab")
+        st.markdown("### Validation & Parser Lab")
         tab_fault, tab_parser = st.tabs(
-            ["Test Pydantic Validation Failure", "Parser Lab (extract_json + Validate)"]
+            ["Validation Lab (Pydantic v2)", "Parser Lab (extract_json + Validate)"]
         )
 
         with tab_fault:
@@ -318,7 +379,7 @@ def render() -> None:
                 key="lab_fault_scenario",
             )
             if st.button(
-                "Test Pydantic Validation Failure",
+                "Run validation test",
                 type="primary",
                 key="lab_run_fault_btn",
                 width="stretch",
@@ -339,35 +400,58 @@ def render() -> None:
                     }
 
             fault_out = st.session_state.get("lab_fault_outcome")
-            if fault_out and fault_out["failed"]:
-                violation_count = len(fault_out["rows"])
-                st.markdown(
-                    f'<div class="oa-pill-row" style="margin:8px 0 12px 0;">'
-                    f"{render_status_pill('FAILED AS EXPECTED', kind='valid')} "
-                    f"{render_status_pill(f'{violation_count} violation(s) caught', kind='error')}"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
-                st.dataframe(fault_out["rows"], width="stretch", hide_index=True)
-                with st.expander("Inspect Malformed Payload JSON", expanded=False):
-                    st.code(json.dumps(fault_out["payload"], indent=2), language="json")
+            if fault_out is not None:
+                if fault_out["failed"]:
+                    violation_count = len(fault_out["rows"])
+                    st.markdown(
+                        f'<div class="oa-pill-row" style="margin:8px 0 12px 0;">'
+                        f"{render_status_pill('FAILED AS EXPECTED', kind='valid')} "
+                        f"{render_status_pill(f'{violation_count} violation(s) caught', kind='error')}"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
+                    st.dataframe(fault_out["rows"], width="stretch", hide_index=True)
+                    with st.expander("Inspect Malformed Payload JSON", expanded=False):
+                        st.code(json.dumps(fault_out["payload"], indent=2), language="json")
+                else:
+                    st.markdown(
+                        f'<div class="oa-pill-row" style="margin:8px 0 12px 0;">'
+                        f"{render_status_pill('UNEXPECTED VALIDATION PASS', kind='error')}</div>",
+                        unsafe_allow_html=True,
+                    )
+                    st.markdown(
+                        render_alert(
+                            "error",
+                            "Validation Defect Detected",
+                            "The malformed test payload unexpectedly passed `QuizPayload.model_validate`.",
+                        ),
+                        unsafe_allow_html=True,
+                    )
 
         with tab_parser:
             if "lab_parser_input" not in st.session_state:
-                st.session_state["lab_parser_input"] = _GOOD_PARSER_SAMPLE
+                st.session_state["lab_parser_input"] = _GOOD_JSON_SAMPLE
 
-            s1, s2 = st.columns(2, gap="medium")
+            s1, s2, s3 = st.columns(3, gap="medium")
             with s1:
                 st.button(
-                    "Load Good Sample (Fenced JSON)",
-                    key="lab_load_good_btn",
+                    "Good JSON",
+                    key="lab_load_good_json_btn",
                     width="stretch",
                     on_click=_load_parser_sample,
-                    args=(_GOOD_PARSER_SAMPLE,),
+                    args=(_GOOD_JSON_SAMPLE,),
                 )
             with s2:
                 st.button(
-                    "Load Broken Sample",
+                    "Code-fenced JSON",
+                    key="lab_load_fenced_btn",
+                    width="stretch",
+                    on_click=_load_parser_sample,
+                    args=(_CODE_FENCED_SAMPLE,),
+                )
+            with s3:
+                st.button(
+                    "Broken JSON",
                     key="lab_load_broken_btn",
                     width="stretch",
                     on_click=_load_parser_sample,
@@ -400,13 +484,13 @@ def render() -> None:
                     st.session_state["lab_parser_outcome"] = {
                         "ok": False,
                         "json_str": "",
-                        "errors": friendly_errors(exc),
+                        "errors": [config.redact_secret(e) for e in friendly_errors(exc)],
                     }
                 except (json.JSONDecodeError, ValueError) as exc:
                     st.session_state["lab_parser_outcome"] = {
                         "ok": False,
                         "json_str": "",
-                        "errors": [str(exc)],
+                        "errors": [config.redact_secret(str(exc))],
                     }
 
             parser_out = st.session_state.get("lab_parser_outcome")

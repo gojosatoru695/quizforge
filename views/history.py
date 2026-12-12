@@ -1,4 +1,4 @@
-"""Workspace 3 — Attempt History, Cohort KPIs, Review & Markdown Export."""
+"""Workspace 3 — History & Review (Cohort Metrics, Attempt Ledger & Question Review)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from styles import (
     render_kpi_card,
     render_kpi_grid,
     render_page_header,
-    render_progress_bar,
     render_results_summary,
     render_review_card,
     render_status_pill,
@@ -33,6 +32,11 @@ def _go_to_arena() -> None:
     st.session_state["_prev_workspace"] = "Student Arena"
 
 
+def _go_to_studio() -> None:
+    st.session_state["workspace"] = "Generate"
+    st.session_state["_prev_workspace"] = "Generate"
+
+
 def _seed_from_history() -> None:
     try:
         counts = seed_database(reset=False)
@@ -47,7 +51,7 @@ def _seed_from_history() -> None:
 def _keep_history_filter() -> None:
     if st.session_state.get("history_review_filter") is None:
         st.session_state["history_review_filter"] = st.session_state.get(
-            "_prev_history_review_filter", "All Questions"
+            "_prev_history_review_filter", "All questions"
         )
     else:
         st.session_state["_prev_history_review_filter"] = st.session_state["history_review_filter"]
@@ -57,8 +61,8 @@ def render() -> None:
     """Render Workspace 3 (History & Review)."""
     st.markdown(
         render_page_header(
-            title="History & Review Analytics",
-            subtitle="Inspect cohort performance, filter past attempts, review missed questions, and export Markdown reports.",
+            title="History & Review",
+            subtitle="Explore saved attempts, compare performance and inspect question-level feedback.",
             eyebrow="HISTORY & REVIEW",
             pills_html=render_status_pill("SQLITE ANALYTICS", kind="valid"),
         ),
@@ -82,16 +86,16 @@ def render() -> None:
     st.markdown(
         render_kpi_grid(
             [
-                render_kpi_card("Attempts", str(stats["total_attempts"]), accent="indigo"),
+                render_kpi_card("Total Attempts", str(stats["total_attempts"]), accent="indigo"),
                 render_kpi_card(
-                    "Avg Score",
+                    "Average Score %",
                     f"{stats['avg_percentage']:.1f}%",
                     hint=f"Peak: {stats['best_percentage']:.1f}%",
                     accent="mint",
                 ),
-                render_kpi_card("Top Subject", str(stats["best_subject"]), hint=best_hint, accent="amber"),
+                render_kpi_card("Best Subject", str(stats["best_subject"]), hint=best_hint, accent="amber"),
                 render_kpi_card(
-                    "Quizzes",
+                    "Quizzes Created",
                     str(stats["quizzes_created"]),
                     hint=f"{stats['total_questions']} questions",
                     accent="slate",
@@ -110,36 +114,44 @@ def render() -> None:
             unsafe_allow_html=True,
         )
         return
+
     if not attempts:
         with st.container(border=True):
             st.markdown(
                 render_alert(
                     "info",
                     "No Attempts Recorded Yet",
-                    "Take a quiz in the Student Arena or seed sample student attempts to explore analytics.",
+                    "Take a quiz in Student Arena before attempt history appears, generate a new quiz first, or load fictional sample student data.",
                 ),
                 unsafe_allow_html=True,
             )
-            a1, a2 = st.columns(2, gap="medium")
+            a1, a2, a3 = st.columns(3, gap="medium")
             with a1:
                 st.button(
-                    "Seed Sample Data",
+                    "Go to Student Arena",
                     type="primary",
-                    key="history_seed_btn",
-                    width="stretch",
-                    on_click=_seed_from_history,
-                )
-            with a2:
-                st.button(
-                    "Take a quiz",
                     key="history_take_quiz_btn",
                     width="stretch",
                     on_click=_go_to_arena,
                 )
+            with a2:
+                st.button(
+                    "Go to Generate",
+                    key="history_go_generate_btn",
+                    width="stretch",
+                    on_click=_go_to_studio,
+                )
+            with a3:
+                st.button(
+                    "Load sample data",
+                    key="history_seed_btn",
+                    width="stretch",
+                    on_click=_seed_from_history,
+                )
         return
 
-    subjects = ["All Subjects"] + sorted({str(a["subject"]) for a in attempts})
-    students = ["All Students"] + sorted({str(a["student_name"]) for a in attempts})
+    subjects = ["All subjects"] + sorted({str(a["subject"]) for a in attempts})
+    students = ["All students"] + sorted({str(a["student_name"]) for a in attempts})
 
     with st.container(border=True):
         f1, f2 = st.columns(2, gap="medium")
@@ -148,11 +160,13 @@ def render() -> None:
         with f2:
             stud_filter = st.selectbox("Filter by Student", options=students, key="history_student_filter")
 
+        st.caption("Seeded sample students (e.g., Aarav Sharma, Meera Nair) represent fictional demo learners.")
+
         filtered = [
             a
             for a in attempts
-            if (subj_filter == "All Subjects" or a["subject"] == subj_filter)
-            and (stud_filter == "All Students" or a["student_name"] == stud_filter)
+            if (subj_filter == "All subjects" or a["subject"] == subj_filter)
+            and (stud_filter == "All students" or a["student_name"] == stud_filter)
         ]
 
         if not filtered:
@@ -160,7 +174,7 @@ def render() -> None:
                 render_alert(
                     "info",
                     "No Matching Attempts",
-                    "Adjust the subject or student filter above to inspect recorded attempts.",
+                    "Adjust the subject or student filter above (or reset to 'All subjects' / 'All students').",
                 ),
                 unsafe_allow_html=True,
             )
@@ -169,6 +183,7 @@ def render() -> None:
         table_rows = [
             {
                 "attempt_id": int(a["attempt_id"]),
+                "attempted_at": a["attempted_at_local"] or a["attempted_at"],
                 "student_name": a["student_name"],
                 "subject": a["subject"],
                 "topic": a["topic"],
@@ -177,13 +192,12 @@ def render() -> None:
                 "percentage": float(a["percentage"]),
                 "unanswered": int(a["unanswered"]),
                 "tier": a["tier"],
-                "attempted_at": a["attempted_at_local"] or a["attempted_at"],
             }
             for a in filtered
         ]
 
         st.markdown("### Attempts Ledger")
-        st.caption("Click a table row or choose an attempt ID below to inspect every question.")
+        st.caption("Click a table row or choose an attempt below to inspect every question.")
 
         selection_state = st.dataframe(
             table_rows,
@@ -194,6 +208,7 @@ def render() -> None:
             selection_mode="single-row",
             column_config={
                 "attempt_id": st.column_config.NumberColumn("ID", format="#%d", width="small"),
+                "attempted_at": st.column_config.TextColumn("Date / Time"),
                 "student_name": st.column_config.TextColumn("Student"),
                 "subject": st.column_config.TextColumn("Subject"),
                 "topic": st.column_config.TextColumn("Topic"),
@@ -202,9 +217,8 @@ def render() -> None:
                 "percentage": st.column_config.ProgressColumn(
                     "Percentage", min_value=0.0, max_value=100.0, format="%.1f%%"
                 ),
-                "unanswered": st.column_config.NumberColumn("Skipped", width="small"),
+                "unanswered": st.column_config.NumberColumn("Unanswered", width="small"),
                 "tier": st.column_config.TextColumn("Mastery Tier"),
-                "attempted_at": st.column_config.TextColumn("Attempted (Local)"),
             },
         )
 
@@ -245,7 +259,15 @@ def render() -> None:
         )
         st.session_state["history_attempt_id"] = selected_attempt_id
 
-    details = db.get_attempt_details(selected_attempt_id)
+    try:
+        details = db.get_attempt_details(selected_attempt_id)
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Attempt Read Failed", f"Could not load Attempt #{selected_attempt_id}: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
+
     if details is None:
         st.markdown(
             render_alert("error", "Attempt Missing", f"Could not load Attempt #{selected_attempt_id}."),
@@ -269,33 +291,23 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-    st.markdown(
-        render_progress_bar(
-            int(details["correct"]),
-            int(details["total_questions"]),
-            label=f"Accuracy · {details['percentage']:.1f}%",
-        ),
-        unsafe_allow_html=True,
-    )
-
     if st.session_state.get("history_review_filter") is None:
         st.session_state["history_review_filter"] = st.session_state.get(
-            "_prev_history_review_filter", "All Questions"
+            "_prev_history_review_filter", "All questions"
         )
 
     c_filt, c_dl = st.columns([1.2, 1.0], gap="medium")
     with c_filt:
         review_filter = st.segmented_control(
             "Filter Questions",
-            options=["All Questions", "Incorrect Only"],
+            options=["All questions", "Incorrect only"],
             key="history_review_filter",
             on_change=_keep_history_filter,
         )
     with c_dl:
         st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         st.download_button(
-            "Download Report (.md)",
+            "Download review report (.md)",
             data=scoring.build_review_markdown(details),
             file_name=f"attempt_{selected_attempt_id}_{_slugify(details['student_name'])}.md",
             mime="text/markdown",
@@ -305,10 +317,10 @@ def render() -> None:
         )
 
     active_filter = review_filter or st.session_state.get(
-        "_prev_history_review_filter", "All Questions"
+        "_prev_history_review_filter", "All questions"
     )
     items: list[dict[str, Any]] = list(details["per_question"])
-    if active_filter == "Incorrect Only":
+    if active_filter == "Incorrect only":
         items = [item for item in items if not item["is_correct"]]
 
     if not items:

@@ -111,7 +111,7 @@ LLM_MODEL=gpt-4o-mini
 ```bash
 python seed_db.py
 ```
-Expected initial output: `10` quizzes across all 5 subjects (`Easy` and `Medium`), `55` questions, and `3` sample student attempts (`Aarav Sharma`, `Meera Nair`, `Rohan Verma`). Re-running `python seed_db.py` is idempotent.
+Expected initial output: `10` deterministic sample quizzes across all 5 subjects (`Easy` and `Medium`), `60` curated questions, and `10` sample student attempts using fictional learner names (`Aarav Sharma`, `Meera Nair`, `Rohan Verma`, `Ananya Iyer`, and `Kabir Singh`) spanning high scores, medium scores, below-50% scores, and unanswered questions. Re-running `python seed_db.py` is idempotent (`python seed_db.py --reset` explicitly drops and recreates tables only when requested).
 
 ### 6. Launch the Streamlit Application
 ```bash
