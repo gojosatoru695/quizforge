@@ -59,6 +59,16 @@ def _drop_all_tables(db_path: str | Path | None = None) -> None:
         conn.executescript(
             """
             PRAGMA foreign_keys = OFF;
+            DROP TRIGGER IF EXISTS source_chunks_au;
+            DROP TRIGGER IF EXISTS source_chunks_ad;
+            DROP TRIGGER IF EXISTS source_chunks_ai;
+            DROP TABLE IF EXISTS source_chunks_fts;
+            DROP TABLE IF EXISTS question_evidence;
+            DROP TABLE IF EXISTS question_intelligence;
+            DROP TABLE IF EXISTS quiz_workflow;
+            DROP TABLE IF EXISTS chunk_embeddings;
+            DROP TABLE IF EXISTS source_chunks;
+            DROP TABLE IF EXISTS source_documents;
             DROP TABLE IF EXISTS generation_logs;
             DROP TABLE IF EXISTS attempt_answers;
             DROP TABLE IF EXISTS attempts;
@@ -77,7 +87,7 @@ def seed_database(
     if reset:
         _drop_all_tables(db_path)
 
-    target = db.init_db(db_path)
+    target = db.init_course_brain_db(db_path)["db_path"]
     existing_quizzes = db.get_all_quizzes(db_path=target)
     quiz_lookup: dict[tuple[str, str, str], int] = {
         (q["subject"], q["topic"], q["difficulty"]): int(q["quiz_id"])

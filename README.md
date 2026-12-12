@@ -12,16 +12,21 @@ QuizForge AI separates educator authoring/analytics from learner assessment work
 - Displays **Welcome to QuizForge AI** (*"One platform for creating, delivering and understanding assessments."*) with the `Demonstration Mode — Simulated Profiles` badge.
 - Routes users into two independent sidebars and session contexts: **Faculty Portal** (`Enter Faculty Workspace`) or **Student Portal** (`Enter Student Workspace`).
 
-### Faculty Portal (`views/faculty_portal.py` — 7 Workspaces)
+### Faculty Portal (`views/faculty_portal.py` — 8 Workspaces)
 1. **Overview (`views/faculty_catalog.py`):** Assessment metrics (`Active Quizzes`, `Total Questions`, `Student Attempts`, `Cohort Average`), most-attempted quizzes, lowest-accuracy topics, and one-click actions to create or review quizzes.
 2. **Create Quiz (`views/faculty_builder.py`):** Dual authoring workflow combining:
    - **AI Quiz Generator:** Create `5`–`10` `Easy` or `Medium` MCQs from 5 quick-fill presets (**Python Basics**, **SQL Fundamentals**, **Data Structures**, **Operating Systems**, **LLM Fundamentals**) or any custom topic, inspect Pydantic v2 schemas/JSON live, edit any generated item in a structured review draft before saving, or reset cleanly.
    - **Manual Quiz Builder:** Author custom MCQs question-by-question (`title/subject`, `topic`, optional `description`, `difficulty`) with add, edit, duplicate, move up/down reorder, delete, live student-style preview toggle, per-item Pydantic validation, and one-click publish generating deterministic join codes (`QF-00001`, `QF-00012`, …).
-3. **Question Bank (`views/faculty_catalog.py`):** Browse and filter all saved SQLite questions across quizzes (by Subject, Difficulty, or keyword), reveal rationales for review, and copy items into the Draft Builder without mutating source rows.
-4. **My Quizzes (`views/faculty_catalog.py`):** Inspect published quizzes, copy join codes (`QF-xxxxx`), preview questions cleanly without SQL mutations, duplicate assessments, export quiz JSON, or safely delete quizzes (with 2-step confirmation cascade).
-5. **Assignments & Sessions (`views/faculty_catalog.py`):** Manage delivery metadata, join codes (`QF-xxxxx`), question counts, and observed submission counts.
-6. **Results & Analytics (`views/history.py`):** Filter cohort submissions by Student, Subject, Quiz, or Difficulty; view `Subject & Quiz Breakdown` summaries, `Incorrect-Question Analysis` hotspots, complete question-by-question attempt reviews (`All questions` / `Incorrect only`), downloadable `.md` attempt reviews, and downloadable `.csv` analytics reports (`scoring.build_analytics_csv`).
-7. **Database & Validation Lab (`views/lab.py`):** Faculty-only inspector showing live SQLite table row counts, foreign-key/CHECK schemas, ER DOT graph, allowlisted table previews, 6 adversarial Pydantic failure scenarios, and the raw JSON `extract_json` Parser Lab.
+3. **Course Brain (`views/course_brain.py` + `services/`):**
+   - **Course Materials:** Ingest `PDF` (PyMuPDF page-by-page), `DOCX` (paragraphs + tables), `PPTX` (slide-by-slide preserving slide numbers), `TXT`, `Markdown`, `CSV`, `JSON`, and `XLSX` (worksheet name + row ranges) with configurable upload limits (`COURSE_MAX_UPLOAD_MB`), SHA-256 deduplication, heading/page-aware overlapping chunking, hybrid **SQLite FTS5 + NumPy Vector** indexing, and `ON DELETE RESTRICT` evidence protection (archive safely without breaking published question citations).
+   - **Question Bank Import:** Validate `.csv`, `.xlsx`, or `.json` rows independently via Pydantic (`BankImportRow`), accept valid rows cleanly into `quiz_workflow.status='bank'` containers, flag near-duplicates (`needs_review`) without silently merging, skip exact duplicates, download sample templates, or run optional Live-LLM candidate extraction over PDF chunks (`unapproved`).
+   - **Knowledge Galaxy:** Interactive 2D Plotly constellation built via deterministic sign-locked NumPy PCA (or honest Metadata/FTS grid when no compatible vectors exist), showing Course Materials, Concepts, Approved vs Draft/AI Questions, Coverage Heatmap (`topic × difficulty`), Near-Duplicate Clusters, and Untested Syllabus Zones with **Fill This Gap** (refuses cleanly when supporting evidence chunks are absent).
+   - **Retrieval Inspector:** Inspect FTS5 + cosine + Reciprocal Rank Fusion (RRF) scores, returned locators, exact redacted context passed to the model, and validation verdicts.
+4. **Question Bank (`views/faculty_catalog.py`):** Browse and filter all saved SQLite questions across quizzes & imported banks (by Subject, Difficulty, or keyword), inspect provenance/review/receipt badges, reveal rationales, and copy items into the Draft Builder without mutating source rows.
+5. **My Quizzes (`views/faculty_catalog.py`):** Inspect published/draft/bank quizzes, publish reviewed drafts, copy join codes (`QF-xxxxx`), preview questions cleanly without SQL mutations, duplicate assessments, export quiz JSON, or safely delete quizzes (with 2-step confirmation cascade).
+6. **Assignments & Sessions (`views/faculty_catalog.py`):** Manage published delivery metadata, join codes (`QF-xxxxx`), question counts, and observed submission counts.
+7. **Results & Analytics (`views/history.py`):** Filter cohort submissions by Student, Subject, Quiz, or Difficulty; view `Subject & Quiz Breakdown` summaries, `Incorrect-Question Analysis` hotspots, complete question-by-question attempt reviews (`All questions` / `Incorrect only`), downloadable `.md` attempt reviews, and downloadable `.csv` analytics reports (`scoring.build_analytics_csv`).
+8. **Database & Validation Lab (`views/lab.py`):** Faculty-only inspector showing live SQLite table row counts (core 5 + Course Brain supplementary tables & FTS5 check), foreign-key/CHECK schemas, ER DOT graph, allowlisted table previews, 6 adversarial Pydantic failure scenarios, and the raw JSON `extract_json` Parser Lab.
 
 ### Student Portal (`views/student_portal.py` + `views/arena.py` — 6 Workspaces)
 1. **Home:** Personal greeting (`Aarav Sharma` default + 5 simulated learner profiles), student-only KPIs (`Quizzes Completed`, `Average Score`, `Best Score`, `Latest Score`), latest attempt card, recommended practice, and suggested revision topics.
@@ -33,7 +38,12 @@ QuizForge AI separates educator authoring/analytics from learner assessment work
 
 ### AI Engine & 5-Table SQLite Layer (`llm_service.py`, `mock_bank.py`, `db.py`)
 - **Live LLM + Demo-Safe Mock Switching:** Official `openai` SDK supporting **OpenAI**, **Google Gemini (OpenAI-compat)**, **Groq**, **OpenRouter**, and **NVIDIA NIM** via `.env`, featuring `Test Connection`, `response_format` fallback, `extract_json()`, 1-shot schema repair, redacted errors, and deterministic **MOCK MODE** (`120` curated MCQs across 5 subjects + `20` dynamic template items).
-- **Normalized 5-Table Schema:** Preserves `quizzes`, `questions`, `attempts`, `attempt_answers`, and `generation_logs` with `PRAGMA foreign_keys = ON`, CASCADE deletes, and UTC/local timestamp conversion. Optional manual descriptions store cleanly inside `generation_logs.raw_json` without altering mandatory table DDL.
+- **Normalized Core 5-Table Schema + Safe Supplementary Tables (`db.py`):** Preserves `quizzes`, `questions`, `attempts`, `attempt_answers`, and `generation_logs` untouched with `PRAGMA foreign_keys = ON`, CASCADE deletes, and UTC/local timestamp conversion. Supplementary Course Brain tables (`source_documents`, `source_chunks` + `source_chunks_fts`, `chunk_embeddings`, `quiz_workflow`, `question_intelligence`, `question_evidence`) isolate draft/bank items cleanly from published student quizzes and protect cited materials via `ON DELETE RESTRICT`.
+
+### Supported Document Types, Embeddings & Offline Limitations
+- **Supported Upload Types (`services/document_ingestion.py`):** `.pdf` (`pymupdf`), `.docx` (`python-docx`), `.pptx` (`python-pptx`), `.xlsx` (`openpyxl`), `.txt`, `.md`, `.csv`, `.json` (enforcing configurable `COURSE_MAX_UPLOAD_MB`).
+- **Scanned / Image-Only PDF Limitation:** OCR is intentionally disabled in this milestone. Scanned/image-only PDF pages report `no extractable text` cleanly; partial PDFs receive `ingestion_status = 'partial'`, and all-blank PDFs receive `failed` without inventing text.
+- **Offline Retrieval (`OFFLINE LEXICAL` vs Neural Embeddings):** When `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` are not explicitly set (kept strictly separate from chat `LLM_API_KEY`), QuizForge AI runs **SQLite FTS5 BM25 + deterministic NumPy hashed TF-IDF vectors (`256d`)** fused via Reciprocal Rank Fusion. Hashed TF-IDF is a lexical approximation (not a semantic substitute for neural embeddings), and vectors from incompatible models/dimensions are never mixed.
 
 ---
 
@@ -42,32 +52,41 @@ QuizForge AI separates educator authoring/analytics from learner assessment work
 ```text
 ai-quiz-generator/
 ├── .streamlit/config.toml        # Obsidian Academic theme, sidebar palette & Google Fonts
-├── .env.example                  # Secret-free provider configuration template
+├── .env.example                  # Secret-free provider & embedding configuration template
 ├── .gitignore                    # Excludes .env, .venv/, __pycache__/, .pytest_cache/, quiz_app.db
-├── requirements.txt              # streamlit>=1.50.0, pydantic>=2.7.0, dotenv, openai, pytest
+├── requirements.txt              # Streamlit, Pydantic v2, OpenAI, NumPy, PyMuPDF, python-docx/pptx, openpyxl, Plotly, pytest
 ├── app.py                        # Thin shell & dual-portal entry router (Role Gate / Faculty / Student)
-├── config.py                     # Env settings, dynamic QUIZ_DB_PATH, placeholder rejection, redaction
-├── schemas.py                    # Pydantic v2 contracts (QuizRequest, QuizPayload, MCQItem)
+├── config.py                     # Env settings (LLM_* & separate EMBEDDING_*), QUIZ_DB_PATH, redaction
+├── schemas.py                    # Pydantic v2 contracts (QuizRequest, QuizPayload, BankImportRow, GroundedQuizDraftPayload)
 ├── llm_prompts.py                # Delimited lecturer system prompt & repair prompt builders
 ├── llm_service.py                # OpenAI-compat client, extract_json, repair, connection check, Mock routing
 ├── mock_bank.py                  # Subject alias/fuzzy lookup, tag ranking, seeded option shuffle
 ├── scoring.py                    # Deterministic evaluation, mastery tiers, Markdown & CSV export builders
-├── db.py                         # 5-table SQLite schema, parameterized CRUD, analytics & portal queries
+├── db.py                         # 5-table core schema + supplementary Course Brain migrations & FK guards
 ├── seed_db.py                    # Idempotent CLI & UI seeder (10 quizzes, 60 questions, 10 attempts)
 ├── styles.py                     # 125-line DOM-verified additive CSS & escaped HTML UI components
 ├── data/mock_bank/               # 5 curated academic JSON banks (120 MCQs total)
+├── services/                     # Course Brain domain services:
+│   ├── document_ingestion.py     # SHA-256 dedupe & PDF/DOCX/PPTX/XLSX/TXT/MD/CSV/JSON extraction
+│   ├── chunking.py               # Page- & heading-aware overlapping chunk builder
+│   ├── embedding_service.py      # EmbeddingProvider interface (OpenAI-compat + deterministic hashed TF-IDF)
+│   ├── vector_store.py           # SQLite float32 BLOB storage & strict model/dim isolation
+│   ├── retrieval_service.py      # Hybrid SQLite FTS5 + Vector RRF search with lexical fallback
+│   ├── question_bank_import.py   # Row-level CSV/XLSX/JSON bank importer, dupes & optional PDF proposal
+│   └── knowledge_galaxy.py       # PCA 2D projection, coverage heatmap, duplicate clusters & Fill-This-Gap
 ├── views/
 │   ├── role_gate.py              # Welcome & Faculty/Student Portal selection gate
-│   ├── faculty_portal.py         # Faculty 7-section sidebar, Dr. Ananya Rao profile & LLM controls
+│   ├── faculty_portal.py         # Faculty 8-section sidebar, Dr. Ananya Rao profile & LLM controls
 │   ├── faculty_builder.py        # AI Quiz Generator draft studio + Manual Quiz Builder
+│   ├── course_brain.py           # Course Materials, Question Bank Import, Knowledge Galaxy & Retrieval Inspector
 │   ├── faculty_catalog.py        # Faculty Overview, Question Bank, My Quizzes & Assignments
 │   ├── student_portal.py         # Student 6-section sidebar, learner switcher, Home/Discover/Progress
 │   ├── arena.py                  # Student- & quiz-isolated quiz runner (Focus/Exam) & results view
 │   ├── history.py                # Faculty Results & Analytics (filters, breakdowns, hotspots, exports)
 │   ├── lab.py                    # Faculty-only Database & Pydantic Validation Lab
 │   └── studio.py                 # Legacy compatibility alias delegating to faculty_builder.render
-├── tests/                        # 10 pytest modules covering unit, DB, mock, LLM, AppTest & E2E portals
-├── docs/                         # REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
+├── tests/                        # 13 pytest modules covering unit, DB, ingestion, retrieval, Galaxy & portals
+├── docs/                         # INNOVATION_ARCHITECTURE.md, REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
 ├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
 ├── prompt_log/                   # Verbatim saved prompts (01–06, 08–13)
 └── screenshots/                  # CAPTURE_GUIDE.md & target directory for submission PNGs
@@ -126,7 +145,7 @@ Open `http://localhost:8501` in your browser, start at **Welcome to QuizForge AI
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-Current verified run: **116 passed** across `10` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
+Current verified run: **130 passed** across `13` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
 
 ---
 

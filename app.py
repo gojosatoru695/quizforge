@@ -43,6 +43,8 @@ def _init_session_state() -> None:
         "arena_submission_token": None,
         "arena_completed_tokens": set(),
         "history_attempt_id": None,
+        "course_brain_tab": "Course Materials",
+        "_prev_course_brain_tab": "Course Materials",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -62,7 +64,7 @@ def main() -> None:
     _init_session_state()
 
     try:
-        db.init_db()
+        db.init_course_brain_db()
     except sqlite3.Error as exc:
         st.markdown(
             render_alert(

@@ -239,7 +239,30 @@ def render_question_bank() -> None:
 
     for idx, item in enumerate(filtered[:30], start=1):
         qid_pk = int(item["question_id"])
+        prov = str(item.get("provenance") or "faculty")
+        rev_stat = str(item.get("review_status") or "approved")
+        ev_cnt = int(item.get("evidence_count") or 0)
+        dup_flag = str(item.get("duplicate_flag") or "")
+        bloom_lvl = str(item.get("bloom_level") or "Understand")
         with st.container(border=True):
+            st.markdown(
+                f'<div class="oa-pill-row" style="margin-bottom:6px;">'
+                f"{render_status_pill(f'Provenance: {prov}', kind='info')} "
+                f"{render_status_pill(f'Review: {rev_stat}', kind='valid' if rev_stat == 'approved' else 'warn')} "
+                f"{render_status_pill(f'Bloom: {bloom_lvl}', kind='live')} "
+                + (
+                    render_status_pill(f"{ev_cnt} Receipt(s)", kind="valid")
+                    if ev_cnt > 0
+                    else ""
+                )
+                + (
+                    render_status_pill("Near-Duplicate Flagged", kind="error")
+                    if dup_flag
+                    else ""
+                )
+                + "</div>",
+                unsafe_allow_html=True,
+            )
             st.markdown(
                 render_question_card(
                     idx,
@@ -253,7 +276,8 @@ def render_question_bank() -> None:
             )
             b1, b2 = st.columns([1.6, 1.0], vertical_alignment="center")
             with b1:
-                st.caption(f"Source: `{item['quiz_code']}` · {item['subject']} — {item['topic']}")
+                src_ref = f" · Ref: `{item['source_reference']}`" if item.get("source_reference") else ""
+                st.caption(f"Source: `{item['quiz_code']}` · {item['subject']} — {item['topic']}{src_ref}")
             with b2:
                 st.button(
                     "Copy to New Quiz Draft",
@@ -278,7 +302,7 @@ def render_my_quizzes() -> None:
     )
 
     try:
-        quizzes = db.get_all_quizzes()
+        quizzes = db.get_all_quizzes(statuses=("published",))
     except sqlite3.Error as exc:
         st.markdown(
             render_alert("error", "Load Failed", f"Database read failed: {exc}"),
@@ -323,17 +347,29 @@ def render_my_quizzes() -> None:
 
     for q in filtered:
         qid = int(q["quiz_id"])
+        wf_stat = str(q.get("workflow_status") or "published")
         diff_pill = render_status_pill(q["difficulty"], kind="valid" if q["difficulty"] == "Easy" else "warn")
+        wf_pill = render_status_pill(
+            wf_stat.upper(),
+            kind="valid" if wf_stat == "published" else ("warn" if wf_stat == "draft" else "info"),
+        )
         with st.container(border=True):
             st.markdown(
                 f'<div class="oa-pill-row" style="margin-bottom:6px;">'
                 f'<span class="oa-code-chip">{html.escape(q["quiz_code"])}</span> '
+                f"{wf_pill} "
                 f"{diff_pill} "
                 f"{render_status_pill(f'{q['question_count']} Qs', kind='info')} "
                 f"{render_status_pill(f'{q['attempt_count']} Attempts · Avg {q['avg_percentage']:.1f}%', kind='live')}</div>",
                 unsafe_allow_html=True,
             )
             st.markdown(f"**{q['subject']}** — {q['topic']} · Created `{q['created_at_local']}`")
+
+            if wf_stat == "draft" and int(q["question_count"]) >= 5:
+                if st.button(f"Publish Draft #{qid} to Student Portal", key=f"myq_pub_{qid}", type="primary"):
+                    new_code = db.publish_draft_quiz(qid)
+                    st.toast(f"Published {new_code} to Student Portal!", icon="✅")
+                    st.rerun()
 
             full_q = db.get_quiz_with_questions(qid)
             export_str = json.dumps(
@@ -436,7 +472,7 @@ def render_assignments() -> None:
     )
 
     try:
-        quizzes = db.get_all_quizzes()
+        quizzes = db.get_all_quizzes(statuses=("published",))
     except sqlite3.Error as exc:
         st.markdown(
             render_alert("error", "Catalog Error", f"Database read failed: {exc}"),

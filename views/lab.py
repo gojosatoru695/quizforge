@@ -366,6 +366,26 @@ def render() -> None:
                 unsafe_allow_html=True,
             )
 
+        with st.expander("Course Brain Supplementary Tables & FTS5 Status", expanded=False):
+            db.init_course_brain_db()
+            supp_counts = db.course_brain_table_counts()
+            st.caption(f"SQLite FTS5 Available: {'Yes ✓' if db.has_fts5() else 'No (Lexical Fallback)'}")
+            st.dataframe(
+                [{"table": t, "row_count": supp_counts[t]} for t in db.COURSE_BRAIN_TABLES],
+                width="stretch",
+                hide_index=True,
+            )
+            supp_tbl = st.selectbox(
+                "Inspect Supplementary Table",
+                options=list(db.COURSE_BRAIN_TABLES),
+                key="lab_supp_table_select",
+            )
+            supp_rows = db.get_table_preview(supp_tbl, limit=30)
+            if supp_rows:
+                st.dataframe(supp_rows, width="stretch", hide_index=True)
+            else:
+                st.caption(f"Supplementary table `{supp_tbl}` currently contains 0 rows.")
+
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
     with st.container(border=True):

@@ -24,6 +24,11 @@ _DEFAULT_DB_NAME = "quiz_app.db"
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
 _DEFAULT_MODEL = "gpt-4o-mini"
 _DEFAULT_TIMEOUT_S = 45.0
+_DEFAULT_EMBEDDING_BASE_URL = "https://api.openai.com/v1"
+_DEFAULT_EMBEDDING_MODEL = ""
+_DEFAULT_EMBEDDING_TIMEOUT_S = 30.0
+_DEFAULT_OFFLINE_EMBED_DIMS = 256
+_DEFAULT_MAX_UPLOAD_MB = 15
 
 _PLACEHOLDER_KEYS = frozenset(
     {
@@ -115,6 +120,11 @@ LLM_API_KEY: str = os.getenv("LLM_API_KEY", "").strip()
 LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "").strip() or _DEFAULT_BASE_URL
 LLM_MODEL: str = os.getenv("LLM_MODEL", "").strip() or _DEFAULT_MODEL
 LLM_TIMEOUT_S: float = _parse_timeout(os.getenv("LLM_TIMEOUT_S") or os.getenv("LLM_TIMEOUT_SECONDS"))
+
+EMBEDDING_API_KEY: str = os.getenv("EMBEDDING_API_KEY", "").strip()
+EMBEDDING_BASE_URL: str = os.getenv("EMBEDDING_BASE_URL", "").strip() or _DEFAULT_EMBEDDING_BASE_URL
+EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "").strip() or _DEFAULT_EMBEDDING_MODEL
+EMBEDDING_TIMEOUT_S: float = _parse_timeout(os.getenv("EMBEDDING_TIMEOUT_S")) if (os.getenv("EMBEDDING_TIMEOUT_S") or "").strip() else _DEFAULT_EMBEDDING_TIMEOUT_S
 
 
 def get_env_file_path() -> Path:
@@ -261,9 +271,15 @@ def has_live_llm(api_key: str | None = None) -> bool:
 def redact_secret(text: str, api_key: str | None = None) -> str:
     """Scrub API keys and bearer credentials before logging or displaying diagnostics."""
     sanitized = str(text)
-    active_key = get_llm_api_key() if api_key is None else api_key.strip()
-    if active_key and not _is_placeholder_key(active_key):
-        sanitized = sanitized.replace(active_key, "[REDACTED]")
+    keys_to_scrub: list[str] = []
+    if api_key is not None and api_key.strip():
+        keys_to_scrub.append(api_key.strip())
+    for env_key in (get_llm_api_key(), get_embedding_api_key()):
+        if env_key and env_key not in keys_to_scrub:
+            keys_to_scrub.append(env_key)
+    for secret in keys_to_scrub:
+        if not _is_placeholder_key(secret):
+            sanitized = sanitized.replace(secret, "[REDACTED]")
     sanitized = re.sub(
         r"(Bearer\s+)[A-Za-z0-9._-]+",
         r"\1[REDACTED]",
@@ -276,3 +292,114 @@ def redact_secret(text: str, api_key: str | None = None) -> str:
         sanitized,
     )
     return sanitized
+
+
+def get_embedding_api_key() -> str:
+    """Read dedicated embedding API key at call time (strictly separate from LLM_API_KEY)."""
+    if "EMBEDDING_API_KEY" in os.environ:
+        return os.environ["EMBEDDING_API_KEY"].strip()
+    return EMBEDDING_API_KEY
+
+
+def get_embedding_base_url() -> str:
+    """Read dedicated embedding OpenAI-compatible base URL at call time."""
+    return _env_or_module("EMBEDDING_BASE_URL", EMBEDDING_BASE_URL, _DEFAULT_EMBEDDING_BASE_URL)
+
+
+def get_embedding_model() -> str:
+    """Read explicitly configured embedding model identifier at call time."""
+    return _env_or_module("EMBEDDING_MODEL", EMBEDDING_MODEL, _DEFAULT_EMBEDDING_MODEL)
+
+
+def get_embedding_dimensions() -> int | None:
+    """Read optional positive EMBEDDING_DIMENSIONS override; None uses provider/default dims."""
+    raw = os.getenv("EMBEDDING_DIMENSIONS", "").strip()
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def get_embedding_timeout_s() -> float:
+    """Read embedding endpoint timeout in seconds."""
+    raw = os.getenv("EMBEDDING_TIMEOUT_S")
+    if raw is not None and raw.strip():
+        try:
+            parsed = float(raw.strip())
+            return parsed if parsed > 0 else _DEFAULT_EMBEDDING_TIMEOUT_S
+        except ValueError:
+            return _DEFAULT_EMBEDDING_TIMEOUT_S
+    return EMBEDDING_TIMEOUT_S
+
+
+def get_max_upload_mb() -> int:
+    """Read configurable max course-material file upload size in megabytes."""
+    raw = os.getenv("COURSE_MAX_UPLOAD_MB", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            return max(1, min(val, 100))
+        except ValueError:
+            return _DEFAULT_MAX_UPLOAD_MB
+    return _DEFAULT_MAX_UPLOAD_MB
+
+
+def get_max_upload_bytes() -> int:
+    """Return max permitted course-material upload size in bytes."""
+    return get_max_upload_mb() * 1024 * 1024
+
+
+def get_embedding_config() -> dict[str, Any]:
+    """Return dedicated embedding provider settings (separate from chat LLM config)."""
+    api_key = get_embedding_api_key()
+    base_url = get_embedding_base_url()
+    model = get_embedding_model()
+    dims = get_embedding_dimensions()
+    return {
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
+        "dimensions": dims,
+        "timeout_s": get_embedding_timeout_s(),
+        "provider_name": infer_provider_name(base_url),
+        "offline_dimensions": _DEFAULT_OFFLINE_EMBED_DIMS,
+    }
+
+
+def validate_embedding_config(cfg: dict[str, Any] | None = None) -> list[str]:
+    """Return friendly errors if online embeddings are not explicitly configured."""
+    current = cfg if cfg is not None else get_embedding_config()
+    errors: list[str] = []
+
+    api_key = str(current.get("api_key", "") or "").strip()
+    base_url = str(current.get("base_url", "") or "").strip()
+    model = str(current.get("model", "") or "").strip()
+
+    if not api_key:
+        errors.append("EMBEDDING_API_KEY is missing. Offline hashed TF-IDF lexical retrieval is active.")
+    elif _is_placeholder_key(api_key):
+        errors.append("EMBEDDING_API_KEY is a placeholder string. Set a real key to use neural embeddings.")
+
+    if not base_url or not _is_valid_base_url(base_url):
+        errors.append("EMBEDDING_BASE_URL must be a valid https:// or http:// endpoint URL.")
+
+    if not model or _is_placeholder_model(model):
+        errors.append("EMBEDDING_MODEL is not configured. Specify an explicit embedding model ID.")
+
+    raw_dims = os.getenv("EMBEDDING_DIMENSIONS", "").strip()
+    if raw_dims:
+        try:
+            if int(raw_dims) <= 0:
+                errors.append("EMBEDDING_DIMENSIONS must be a positive integer.")
+        except ValueError:
+            errors.append("EMBEDDING_DIMENSIONS must be numeric.")
+
+    return errors
+
+
+def has_live_embeddings() -> bool:
+    """Return True only when dedicated embedding endpoint credentials & model are valid."""
+    return len(validate_embedding_config()) == 0

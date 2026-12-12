@@ -16,11 +16,12 @@ from styles import (
     render_sidebar_profile_card,
     render_status_pill,
 )
-from views import faculty_builder, faculty_catalog, history, lab
+from views import course_brain, faculty_builder, faculty_catalog, history, lab
 
 FACULTY_NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("Overview", "f_nav_overview"),
     ("Create Quiz", "f_nav_create"),
+    ("Course Brain", "f_nav_brain"),
     ("Question Bank", "f_nav_bank"),
     ("My Quizzes", "f_nav_quizzes"),
     ("Assignments & Sessions", "f_nav_assignments"),
@@ -241,6 +242,7 @@ def render() -> None:
     routes = {
         "Overview": faculty_catalog.render_overview,
         "Create Quiz": faculty_builder.render,
+        "Course Brain": course_brain.render,
         "Question Bank": faculty_catalog.render_question_bank,
         "My Quizzes": faculty_catalog.render_my_quizzes,
         "Assignments & Sessions": faculty_catalog.render_assignments,

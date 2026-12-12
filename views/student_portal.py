@@ -215,7 +215,7 @@ def _render_home(student_name: str) -> None:
     try:
         summary = db.get_student_summary(student_name)
         my_attempts = db.get_student_attempts(student_name)
-        quizzes = db.get_all_quizzes()
+        quizzes = db.get_published_quizzes()
     except sqlite3.Error as exc:
         st.markdown(
             render_alert("error", "Dashboard Unavailable", f"Database read failed: {exc}"),
@@ -343,7 +343,7 @@ def _render_discover(student_name: str) -> None:
     )
 
     try:
-        quizzes = db.get_all_quizzes()
+        quizzes = db.get_published_quizzes()
     except sqlite3.Error as exc:
         st.markdown(
             render_alert("error", "Catalog Error", f"Could not load quizzes: {exc}"),
@@ -461,7 +461,7 @@ def _render_my_assessments(student_name: str) -> None:
 
     if stage in ("instructions", "taking") and active_qid is not None:
         try:
-            quiz_data = db.get_quiz_with_questions(int(active_qid))
+            quiz_data = db.get_quiz_with_questions(int(active_qid), published_only=True)
         except sqlite3.Error as exc:
             st.markdown(
                 render_alert("error", "Load Failed", f"Could not load Quiz #{active_qid}: {exc}"),
@@ -573,7 +573,7 @@ def _render_my_assessments(student_name: str) -> None:
                     "Invalid code format. Enter a code such as `QF-00001` or a positive numeric quiz ID."
                 )
             else:
-                found = db.get_quiz_with_questions(parsed_id)
+                found = db.get_quiz_with_questions(parsed_id, published_only=True)
                 if found is None or not found["questions"]:
                     st.session_state["student_join_found_id"] = None
                     st.session_state["student_join_error"] = (
@@ -592,7 +592,7 @@ def _render_my_assessments(student_name: str) -> None:
 
         found_id = st.session_state.get("student_join_found_id")
         if found_id is not None:
-            matched = db.get_quiz_with_questions(int(found_id))
+            matched = db.get_quiz_with_questions(int(found_id), published_only=True)
             if matched is not None:
                 st.markdown(
                     render_alert(
@@ -621,7 +621,7 @@ def _render_my_assessments(student_name: str) -> None:
     if in_progress_ids:
         st.markdown("### In-Progress Assessments")
         for qid in in_progress_ids:
-            qdata = db.get_quiz_with_questions(int(qid))
+            qdata = db.get_quiz_with_questions(int(qid), published_only=True)
             if not qdata:
                 continue
             answered_n = sum(1 for v in student_drafts[qid].values() if v in ("A", "B", "C", "D"))

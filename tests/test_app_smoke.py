@@ -14,6 +14,7 @@ _APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
 FACULTY_WORKSPACES: tuple[tuple[str, str], ...] = (
     ("f_nav_overview", "Overview"),
     ("f_nav_create", "Create Quiz"),
+    ("f_nav_brain", "Course Brain"),
     ("f_nav_bank", "Question Bank"),
     ("f_nav_quizzes", "My Quizzes"),
     ("f_nav_assignments", "Assignments & Sessions"),

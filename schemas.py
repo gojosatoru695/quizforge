@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 Difficulty = Literal["Easy", "Medium"]
 OptionLetter = Literal["A", "B", "C", "D"]
+BloomLevel = Literal["Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create"]
 
 _FIELD_LABELS: dict[str, str] = {
     "subject": "Subject",
@@ -240,3 +241,140 @@ def friendly_errors(exc: ValidationError) -> list[str]:
         if formatted not in messages:
             messages.append(formatted)
     return messages
+
+
+class BankImportRow(MCQItem):
+    """Single row validated during CSV/XLSX/JSON/LLM Question Bank import."""
+
+    subject: str
+    topic: str
+    difficulty: Difficulty
+    concept: str = ""
+    bloom_level: BloomLevel = "Understand"
+    tags: list[str] = Field(default_factory=list)
+    source_reference: str = ""
+
+    @field_validator("subject", mode="before")
+    @classmethod
+    def _check_bank_subject(cls, value: Any) -> str:
+        return _validate_clean_text(value, "Subject", 2, 60, collapse_ws=True, min_letters=2, reject_control_chars=True)
+
+    @field_validator("topic", mode="before")
+    @classmethod
+    def _check_bank_topic(cls, value: Any) -> str:
+        return _validate_clean_text(value, "Topic", 2, 100, collapse_ws=True, min_letters=2, reject_control_chars=True)
+
+    @field_validator("difficulty", mode="before")
+    @classmethod
+    def _check_bank_diff(cls, value: Any) -> str:
+        if isinstance(value, str):
+            norm = value.strip().capitalize()
+            if norm in ("Easy", "Medium"):
+                return norm
+        raise ValueError("must be 'Easy' or 'Medium'")
+
+    @field_validator("bloom_level", mode="before")
+    @classmethod
+    def _normalize_bloom(cls, value: Any) -> str:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "Understand"
+        if isinstance(value, str):
+            norm = value.strip().capitalize()
+            if norm in ("Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create"):
+                return norm
+        raise ValueError("must be one of Remember, Understand, Apply, Analyze, Evaluate, Create")
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _normalize_tags(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            parts = [p.strip().lower() for p in re.split(r"[,;|]", value) if p.strip()]
+            return list(dict.fromkeys(parts))[:10]
+        if isinstance(value, (list, tuple)):
+            parts = [str(p).strip().lower() for p in value if str(p).strip()]
+            return list(dict.fromkeys(parts))[:10]
+        raise ValueError("tags must be a comma-separated string or JSON list")
+
+    @field_validator("concept", mode="before")
+    @classmethod
+    def _normalize_concept(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return _collapse_whitespace(str(value))[:100]
+
+    @field_validator("source_reference", mode="before")
+    @classmethod
+    def _normalize_source_ref(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return _collapse_whitespace(str(value))[:200]
+
+
+class RetrievalChunkHit(BaseModel):
+    """Structured search hit returned by the Course Brain hybrid retrieval service."""
+
+    chunk_id: int
+    document_id: int
+    original_filename: str
+    subject: str
+    source_locator: str
+    page_number: int | None = None
+    section_title: str | None = None
+    snippet: str
+    content: str
+    retrieval_mode: str
+    keyword_score: float = 0.0
+    vector_score: float = 0.0
+    fusion_score: float = 0.0
+
+
+class GroundedMCQItem(MCQItem):
+    """Candidate MCQ anchored explicitly to retrieved course-chunk evidence."""
+
+    concept: str = ""
+    bloom_level: BloomLevel = "Understand"
+    tags: list[str] = Field(default_factory=list)
+    chunk_ids: list[int] = Field(default_factory=list)
+    evidence_quote: str = ""
+
+    @field_validator("bloom_level", mode="before")
+    @classmethod
+    def _norm_grounded_bloom(cls, value: Any) -> str:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "Understand"
+        if isinstance(value, str) and value.strip().capitalize() in (
+            "Remember",
+            "Understand",
+            "Apply",
+            "Analyze",
+            "Evaluate",
+            "Create",
+        ):
+            return value.strip().capitalize()
+        return "Understand"
+
+
+class GroundedQuizDraftPayload(BaseModel):
+    """Draft payload generated cleanly during Knowledge Galaxy `Fill this gap`."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    subject: str
+    topic: str
+    difficulty: Difficulty
+    questions: list[GroundedMCQItem]
+
+    @field_validator("questions")
+    @classmethod
+    def _check_gap_questions(cls, value: list[GroundedMCQItem]) -> list[GroundedMCQItem]:
+        if not (1 <= len(value) <= 10):
+            raise ValueError(f"must contain between 1 and 10 grounded questions (got {len(value)})")
+        seen_stems: set[str] = set()
+        for idx, item in enumerate(value, start=1):
+            norm = _collapse_whitespace(item.question_text).lower()
+            if norm in seen_stems:
+                raise ValueError(f"question {idx} duplicates an earlier question_text")
+            seen_stems.add(norm)
+        return value
