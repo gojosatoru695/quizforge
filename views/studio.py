@@ -64,6 +64,8 @@ def _launch_quiz_in_arena(quiz_id: int) -> None:
     st.session_state["active_quiz_id"] = quiz_id
     st.session_state["arena_quiz_selector"] = quiz_id
     st.session_state["arena_loaded_quiz_id"] = quiz_id
+    started_ids: set[int] = st.session_state.setdefault("arena_started_quiz_ids", set())
+    started_ids.discard(quiz_id)
     st.session_state["arena_q_index"] = 0
     st.session_state["arena_submitted_attempt_id"] = None
     st.session_state["arena_confirm_unanswered"] = False

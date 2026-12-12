@@ -1,4 +1,4 @@
-"""Workspace 2 — Student Assessment Arena (Focus Mode, Exam Sheet & Results)."""
+"""Workspace 2 — Student Arena (Start Setup, Focus/Exam Modes, Scoring & Review)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from seed_db import seed_database
 from styles import (
     render_alert,
     render_kpi_card,
+    render_kpi_grid,
     render_page_header,
     render_progress_bar,
     render_question_card,
@@ -54,10 +55,20 @@ def _keep_view_mode() -> None:
         st.session_state["_prev_arena_view_mode"] = st.session_state["arena_view_mode"]
 
 
+def _sync_student_name() -> None:
+    if "arena_student_name" in st.session_state:
+        st.session_state["_saved_student_name"] = st.session_state["arena_student_name"]
+
+
+def _sync_selected_quiz() -> None:
+    if "arena_quiz_selector" in st.session_state:
+        st.session_state["active_quiz_id"] = int(st.session_state["arena_quiz_selector"])
+
+
 def _keep_review_filter() -> None:
     if st.session_state.get("arena_review_filter") is None:
         st.session_state["arena_review_filter"] = st.session_state.get(
-            "_prev_arena_review_filter", "All Questions"
+            "_prev_arena_review_filter", "All questions"
         )
     else:
         st.session_state["_prev_arena_review_filter"] = st.session_state["arena_review_filter"]
@@ -76,11 +87,26 @@ def _set_focus_index(index: int) -> None:
     st.session_state["arena_q_index"] = index
 
 
+def _back_to_setup(quiz_id: int) -> None:
+    started_ids: set[int] = st.session_state.setdefault("arena_started_quiz_ids", set())
+    started_ids.discard(quiz_id)
+    st.session_state["arena_confirm_unanswered"] = False
+
+
+def _choose_another_quiz(quiz_id: int) -> None:
+    """Exit results view back to the Arena start panel without altering saved attempts."""
+    st.session_state.setdefault("arena_started_quiz_ids", set()).discard(quiz_id)
+    st.session_state["arena_submitted_attempt_id"] = None
+    st.session_state["arena_confirm_unanswered"] = False
+
+
 def _retake_quiz(quiz_id: int) -> None:
+    """Clear only this quiz's in-session answers and result state; preserve DB history."""
     answers_store = st.session_state.setdefault("answers", {})
     answers_store[quiz_id] = {}
     for key in [k for k in st.session_state.keys() if str(k).startswith(f"arena_radio_{quiz_id}_")]:
         del st.session_state[key]
+    st.session_state.setdefault("arena_started_quiz_ids", set()).add(quiz_id)
     st.session_state["arena_q_index"] = 0
     st.session_state["arena_submitted_attempt_id"] = None
     st.session_state["arena_confirm_unanswered"] = False
@@ -95,7 +121,7 @@ def _open_in_history(attempt_id: int) -> None:
 
 
 def _validate_student_name(raw_name: str) -> tuple[str | None, str | None]:
-    """Validate and normalize student name (2-60 chars, no control characters)."""
+    """Validate and normalize student name (2-60 chars, nonblank, no control characters)."""
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_name):
         return None, "Student Name cannot contain control characters."
     cleaned = " ".join(raw_name.strip().split())
@@ -113,7 +139,7 @@ def _render_question_radio(
     total: int,
     difficulty: str,
 ) -> None:
-    """Render question header card + interactive option radios backed by session state."""
+    """Render question stem + interactive option radios backed by session state."""
     qid = int(question["question_id"])
     st.markdown(
         render_question_card(
@@ -166,8 +192,16 @@ def _submit_once(quiz_id: int, student_name: str, answers_map: dict[int, str | N
 
 
 def _render_results(attempt_id: int, quiz_id: int) -> None:
-    """Render score ring, KPI Bento cards, accuracy bar, review cards, and actions."""
-    details = db.get_attempt_details(attempt_id)
+    """Render restrained score headline, score ring + 2x2 KPI grid, and question review."""
+    try:
+        details = db.get_attempt_details(attempt_id)
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Database Read Error", f"Could not load Attempt #{attempt_id}: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
+
     if details is None:
         st.markdown(
             render_alert("error", "Attempt Not Found", f"Attempt #{attempt_id} could not be loaded."),
@@ -177,11 +211,13 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
 
     tier = str(details["tier"])
     tier_kind = "valid" if tier == "Mastery" else ("live" if tier == "Proficient" else "warn")
-    st.markdown("### Assessment Results")
+
+    st.markdown(f"### {details['score']} / {details['total_questions']} correct")
     st.markdown(
         f'<div class="oa-pill-row" style="margin-bottom:12px;">'
         f"{render_status_pill(tier, kind=tier_kind)} "
-        f"{render_status_pill(f'Attempt #{attempt_id}', kind='info')}</div>",
+        f"{render_status_pill(f'Attempt #{attempt_id}', kind='info')} "
+        f"{render_status_pill(str(details['student_name']), kind='info')}</div>",
         unsafe_allow_html=True,
     )
 
@@ -191,7 +227,6 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
             tier,
             [
                 render_kpi_card("Score", f"{details['score']}/{details['total_questions']}", accent="indigo"),
-                render_kpi_card("Percentage", f"{details['percentage']:.1f}%", accent=tier_kind),
                 render_kpi_card("Correct", str(details["correct"]), accent="mint"),
                 render_kpi_card("Incorrect", str(details["incorrect"]), accent="rose"),
                 render_kpi_card("Unanswered", str(details["unanswered"]), accent="amber"),
@@ -200,35 +235,25 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
         unsafe_allow_html=True,
     )
 
-    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
-    st.markdown(
-        render_progress_bar(
-            int(details["correct"]),
-            int(details["total_questions"]),
-            label=f"Accuracy · {details['correct']} of {details['total_questions']} correct",
-        ),
-        unsafe_allow_html=True,
-    )
-
     if st.session_state.get("arena_review_filter") is None:
         st.session_state["arena_review_filter"] = st.session_state.get(
-            "_prev_arena_review_filter", "All Questions"
+            "_prev_arena_review_filter", "All questions"
         )
     review_filter = st.segmented_control(
         "Review Filter",
-        options=["All Questions", "Incorrect Only"],
+        options=["All questions", "Incorrect only"],
         key="arena_review_filter",
         on_change=_keep_review_filter,
     )
     active_filter = review_filter or st.session_state.get(
-        "_prev_arena_review_filter", "All Questions"
+        "_prev_arena_review_filter", "All questions"
     )
 
-    b1, b2, b3 = st.columns(3, gap="medium")
+    b1, b2, b3 = st.columns([1.35, 1.0, 1.0], gap="medium")
     with b1:
         md_report = scoring.build_review_markdown(details)
         st.download_button(
-            "Download Report (.md)",
+            "Download review report (.md)",
             data=md_report,
             file_name=f"attempt_{attempt_id}_{_slugify(details['student_name'])}.md",
             mime="text/markdown",
@@ -238,7 +263,7 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
         )
     with b2:
         st.button(
-            "Retake Quiz",
+            "Retake quiz",
             key="arena_retake_btn",
             width="stretch",
             on_click=_retake_quiz,
@@ -253,8 +278,15 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
             args=(attempt_id,),
         )
 
+    st.button(
+        "Choose another quiz",
+        key="arena_choose_other_btn",
+        on_click=_choose_another_quiz,
+        args=(quiz_id,),
+    )
+
     items = list(details["per_question"])
-    if active_filter == "Incorrect Only":
+    if active_filter == "Incorrect only":
         items = [item for item in items if not item["is_correct"]]
 
     if not items:
@@ -262,7 +294,7 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
             render_alert(
                 "valid",
                 "Perfect Score — Zero Incorrect Items",
-                "Every question was answered correctly. Switch to 'All Questions' to inspect all rationales.",
+                "Every question was answered correctly. Switch to 'All questions' to inspect all rationales.",
             ),
             unsafe_allow_html=True,
         )
@@ -280,12 +312,119 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
         )
 
 
+def _ensure_view_mode_key() -> None:
+    """Restore `arena_view_mode` from durable state right before mounting its widget."""
+    if not st.session_state.get("arena_view_mode"):
+        st.session_state["arena_view_mode"] = st.session_state.get(
+            "_prev_arena_view_mode", "Focus Mode"
+        )
+
+
+def _render_start_panel(quiz_lookup: dict[int, dict[str, Any]], quiz_ids: list[int]) -> None:
+    """Render deliberate Arena start setup: quiz selector, metadata strip, fictional name, mode."""
+    active_id = st.session_state.get("active_quiz_id")
+    if st.session_state.get("arena_quiz_selector") not in quiz_lookup:
+        st.session_state["arena_quiz_selector"] = (
+            active_id if active_id in quiz_lookup else quiz_ids[0]
+        )
+    if "arena_student_name" not in st.session_state:
+        st.session_state["arena_student_name"] = st.session_state.get(
+            "_saved_student_name", "Aarav Sharma"
+        )
+    _ensure_view_mode_key()
+
+    with st.container(border=True):
+        selected_quiz_id = int(
+            st.selectbox(
+                "Select Quiz",
+                options=quiz_ids,
+                key="arena_quiz_selector",
+                on_change=_sync_selected_quiz,
+                format_func=lambda qid: (
+                    f"Quiz #{qid} — {quiz_lookup[qid]['subject']} "
+                    f"({quiz_lookup[qid]['difficulty']} · {quiz_lookup[qid]['question_count']} Qs)"
+                ),
+            )
+        )
+        st.session_state["active_quiz_id"] = selected_quiz_id
+
+        # Reset transient UI state (never erasing saved answers of any quiz) when switching quizzes.
+        if st.session_state.get("arena_loaded_quiz_id") != selected_quiz_id:
+            st.session_state["arena_loaded_quiz_id"] = selected_quiz_id
+            st.session_state["arena_q_index"] = 0
+            st.session_state["arena_submitted_attempt_id"] = None
+            st.session_state["arena_confirm_unanswered"] = False
+            st.session_state["arena_submission_token"] = uuid4().hex
+
+        meta = quiz_lookup[selected_quiz_id]
+        st.markdown(
+            render_kpi_grid(
+                [
+                    render_kpi_card("Quiz ID", f"#{selected_quiz_id}", hint=str(meta["difficulty"]), accent="indigo"),
+                    render_kpi_card("Subject", str(meta["subject"]), accent="mint"),
+                    render_kpi_card("Topic", str(meta["topic"]), accent="slate"),
+                    render_kpi_card("Questions", str(meta["question_count"]), accent="amber"),
+                ],
+                cols=4,
+            ),
+            unsafe_allow_html=True,
+        )
+
+        c_name, c_mode = st.columns([1.25, 1.0], gap="large")
+        with c_name:
+            student_name_raw = st.text_input(
+                "Student Name",
+                key="arena_student_name",
+                on_change=_sync_student_name,
+                placeholder="2–60 characters",
+            )
+            st.caption("Sample student names (e.g., Aarav Sharma) are fictional for classroom demo use.")
+        with c_mode:
+            st.segmented_control(
+                "View Mode",
+                options=["Focus Mode", "Exam Sheet"],
+                key="arena_view_mode",
+                on_change=_keep_view_mode,
+            )
+
+        existing_answers = st.session_state.get("answers", {}).get(selected_quiz_id, {})
+        answered_in_session = sum(
+            1 for v in existing_answers.values() if v in ("A", "B", "C", "D")
+        )
+        if answered_in_session > 0:
+            st.caption(
+                f"In-session progress saved: {answered_in_session} / {meta['question_count']} answered."
+            )
+
+        begin_clicked = st.button(
+            "Begin quiz",
+            type="primary",
+            key="arena_begin_btn",
+            width="stretch",
+        )
+
+    if begin_clicked:
+        cleaned_name, name_err = _validate_student_name(student_name_raw)
+        if name_err or not cleaned_name:
+            st.markdown(
+                render_alert("error", "Invalid Student Name", name_err or "Invalid name."),
+                unsafe_allow_html=True,
+            )
+            return
+        st.session_state["_saved_student_name"] = cleaned_name
+        st.session_state.setdefault("arena_started_quiz_ids", set()).add(selected_quiz_id)
+        st.session_state["arena_confirm_unanswered"] = False
+        if st.session_state.get("arena_submission_token") is None:
+            st.session_state["arena_submission_token"] = uuid4().hex
+        st.rerun()
+
+
 def render() -> None:
     """Render Workspace 2 (Student Arena)."""
     st.markdown(
         render_page_header(
-            title="Student Assessment Arena",
-            subtitle="Complete saved quizzes in Focus Mode or Exam Sheet layout with persistent answers and instant grading.",
+            title="Student Arena",
+            subtitle="Attempt a saved quiz and review your performance.",
             eyebrow="STUDENT ARENA",
             pills_html=render_status_pill("FOCUS & EXAM SHEET", kind="live"),
         ),
@@ -300,20 +439,21 @@ def render() -> None:
             unsafe_allow_html=True,
         )
         return
+
     if not quizzes:
         with st.container(border=True):
             st.markdown(
                 render_alert(
                     "warn",
                     "No Quizzes Found in Database",
-                    "Generate a structured quiz in the Studio or seed sample quizzes to begin an assessment.",
+                    "Generate a structured quiz or load sample quizzes to begin an assessment.",
                 ),
                 unsafe_allow_html=True,
             )
             e1, e2 = st.columns(2, gap="medium")
             with e1:
                 st.button(
-                    "Go to Generate Studio",
+                    "Go to Generate",
                     type="primary",
                     key="arena_empty_studio_btn",
                     width="stretch",
@@ -321,7 +461,7 @@ def render() -> None:
                 )
             with e2:
                 st.button(
-                    "Seed Sample Data",
+                    "Load sample data",
                     key="arena_empty_seed_btn",
                     width="stretch",
                     on_click=_seed_from_arena,
@@ -331,71 +471,44 @@ def render() -> None:
     quiz_lookup = {int(q["quiz_id"]): q for q in quizzes}
     quiz_ids = list(quiz_lookup.keys())
 
-    # Preselect quiz launched from Studio when available, or first quiz otherwise.
     active_id = st.session_state.get("active_quiz_id")
-    if st.session_state.get("arena_quiz_selector") not in quiz_lookup:
-        st.session_state["arena_quiz_selector"] = (
-            active_id if active_id in quiz_lookup else quiz_ids[0]
-        )
-
-    if st.session_state.get("arena_view_mode") is None:
-        st.session_state["arena_view_mode"] = st.session_state.get(
-            "_prev_arena_view_mode", "Focus Mode"
-        )
-
-    with st.container(border=True):
-        c_quiz, c_name, c_mode = st.columns([1.8, 1.0, 1.0], gap="medium")
-        with c_quiz:
-            selected_quiz_id = int(
-                st.selectbox(
-                    "Select Assessment",
-                    options=quiz_ids,
-                    key="arena_quiz_selector",
-                    format_func=lambda qid: (
-                        f"#{qid} · {quiz_lookup[qid]['subject']} · "
-                        f"{quiz_lookup[qid]['topic']} · {quiz_lookup[qid]['difficulty']} · "
-                        f"{quiz_lookup[qid]['question_count']} Qs"
-                    ),
-                )
-            )
-        with c_name:
-            student_name_raw = st.text_input(
-                "Student Name",
-                key="arena_student_name",
-                placeholder="2–60 characters",
-            )
-        with c_mode:
-            view_mode_raw = st.segmented_control(
-                "View Mode",
-                options=["Focus Mode", "Exam Sheet"],
-                key="arena_view_mode",
-                on_change=_keep_view_mode,
-            )
-
-    view_mode = view_mode_raw or st.session_state.get("_prev_arena_view_mode", "Focus Mode")
-
-    # Reset transient UI state (not other quizzes' saved answers) when switching quizzes.
-    if st.session_state.get("arena_loaded_quiz_id") != selected_quiz_id:
-        st.session_state["arena_loaded_quiz_id"] = selected_quiz_id
-        st.session_state["active_quiz_id"] = selected_quiz_id
-        st.session_state["arena_q_index"] = 0
-        st.session_state["arena_submitted_attempt_id"] = None
-        st.session_state["arena_confirm_unanswered"] = False
-        st.session_state["arena_submission_token"] = uuid4().hex
+    if active_id not in quiz_lookup:
+        active_id = quiz_ids[0]
+        st.session_state["active_quiz_id"] = active_id
 
     if st.session_state.get("arena_submission_token") is None:
         st.session_state["arena_submission_token"] = uuid4().hex
 
     submitted_id = st.session_state.get("arena_submitted_attempt_id")
     if submitted_id is not None:
-        _render_results(int(submitted_id), selected_quiz_id)
+        _render_results(int(submitted_id), int(active_id))
         return
 
-    quiz_data = db.get_quiz_with_questions(selected_quiz_id)
+    started_ids: set[int] = st.session_state.setdefault("arena_started_quiz_ids", set())
+    if int(active_id) not in started_ids:
+        _render_start_panel(quiz_lookup, quiz_ids)
+        return
+
+    selected_quiz_id = int(active_id)
+    try:
+        quiz_data = db.get_quiz_with_questions(selected_quiz_id)
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Database Read Error", f"Could not load Quiz #{selected_quiz_id}: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
+
     if not quiz_data or not quiz_data["questions"]:
         st.markdown(
-            render_alert("error", "Quiz Has No Questions", "Select another quiz from the list."),
+            render_alert("error", "Quiz Has No Questions", "Return to setup and select another quiz."),
             unsafe_allow_html=True,
+        )
+        st.button(
+            "Back to setup",
+            key="arena_empty_back_btn",
+            on_click=_back_to_setup,
+            args=(selected_quiz_id,),
         )
         return
 
@@ -407,6 +520,37 @@ def render() -> None:
     answered_count = sum(
         1 for q in questions if quiz_answers.get(int(q["question_id"])) in ("A", "B", "C", "D")
     )
+
+    student_name_raw = str(st.session_state.get("_saved_student_name", "Aarav Sharma"))
+    cleaned_name, name_err = _validate_student_name(student_name_raw)
+
+    with st.container(border=True):
+        top_info, top_mode, top_back = st.columns([1.8, 1.1, 0.7], gap="medium")
+        with top_info:
+            st.markdown(
+                f"**{quiz_data['subject']}** — {quiz_data['topic']}  \n"
+                f"Difficulty: `{quiz_data['difficulty']}` · `{total_q}` Questions · "
+                f"Student: **{cleaned_name or student_name_raw}**"
+            )
+        with top_mode:
+            _ensure_view_mode_key()
+            view_mode_raw = st.segmented_control(
+                "View Mode",
+                options=["Focus Mode", "Exam Sheet"],
+                key="arena_view_mode",
+                on_change=_keep_view_mode,
+            )
+        with top_back:
+            st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+            st.button(
+                "Change quiz",
+                key="arena_back_setup_btn",
+                width="stretch",
+                on_click=_back_to_setup,
+                args=(selected_quiz_id,),
+            )
+
+    view_mode = view_mode_raw or st.session_state.get("_prev_arena_view_mode", "Focus Mode")
 
     st.markdown(
         render_progress_bar(
@@ -457,7 +601,7 @@ def render() -> None:
             )
         with m_col:
             st.markdown(
-                f'<div class="oa-mono" style="text-align:center;color:#94A3B8;padding-top:8px;">'
+                f'<div class="oa-mono" style="text-align:center;color:#A5B4C8;padding-top:8px;">'
                 f"Question {current_idx + 1} of {total_q}</div>",
                 unsafe_allow_html=True,
             )
@@ -481,13 +625,6 @@ def render() -> None:
             )
 
     st.divider()
-    submit_err = st.session_state.pop("arena_submit_error", None)
-    if submit_err:
-        st.markdown(
-            render_alert("error", "Submission Error", str(submit_err)),
-            unsafe_allow_html=True,
-        )
-    cleaned_name, name_err = _validate_student_name(student_name_raw)
 
     if st.session_state.get("arena_confirm_unanswered"):
         unanswered_count = total_q - answered_count
@@ -495,14 +632,14 @@ def render() -> None:
             render_alert(
                 "warn",
                 "Confirm Partial Submission",
-                f"{unanswered_count} unanswered — submit anyway or keep answering?",
+                f"{unanswered_count} unanswered — submit anyway or continue answering?",
             ),
             unsafe_allow_html=True,
         )
         c_yes, c_keep = st.columns(2, gap="medium")
         with c_yes:
             if st.button(
-                "Submit Anyway",
+                "Submit anyway",
                 type="primary",
                 key="arena_confirm_submit_btn",
                 width="stretch",
@@ -516,7 +653,7 @@ def render() -> None:
                     _submit_once(selected_quiz_id, cleaned_name, quiz_answers)
         with c_keep:
             if st.button(
-                "Keep Answering",
+                "Continue answering",
                 key="arena_keep_answering_btn",
                 width="stretch",
             ):
@@ -539,3 +676,10 @@ def render() -> None:
                 st.rerun()
             else:
                 _submit_once(selected_quiz_id, cleaned_name, quiz_answers)
+
+    submit_err = st.session_state.pop("arena_submit_error", None)
+    if submit_err:
+        st.markdown(
+            render_alert("error", "Submission Error", str(submit_err)),
+            unsafe_allow_html=True,
+        )

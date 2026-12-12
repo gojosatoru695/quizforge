@@ -146,8 +146,9 @@ _ADDITIVE_CSS = """
 @media (max-width: 1180px) { .oa-kpi-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 680px) { .oa-kpi-grid.cols-4 { grid-template-columns: minmax(0, 1fr); } }
 .oa-results-grid { display: grid; grid-template-columns: minmax(230px, 270px) minmax(0, 1fr); gap: 14px; align-items: stretch; margin-bottom: 12px; }
-.oa-results-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.oa-results-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 960px) { .oa-results-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .oa-results-kpis { grid-template-columns: minmax(0, 1fr); } }
 .oa-kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 15px 17px; min-width: 0; transition: border-color .15s ease; }
 .oa-kpi-card:hover { border-color: var(--indigo); }
 .oa-kpi-label { font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 6px; line-height: 1.3; }
@@ -381,16 +382,16 @@ def render_review_card(
     is_correct = (not is_unanswered) and (norm_chosen == norm_correct)
 
     if is_correct:
-        status_pill = render_status_pill("✓ CORRECT", kind="valid")
+        status_pill = render_status_pill("✓ Correct", kind="valid")
         accent = "#10B981"
     elif is_unanswered:
-        status_pill = render_status_pill("• UNANSWERED", kind="warn")
+        status_pill = render_status_pill("• Unanswered", kind="warn")
         accent = "#F59E0B"
     else:
-        status_pill = render_status_pill("✕ INCORRECT", kind="error")
+        status_pill = render_status_pill("✕ Incorrect", kind="error")
         accent = "#F43F5E"
 
-    chosen_label = f"Chosen: {norm_chosen}" if norm_chosen else "Chosen: Unanswered"
+    chosen_label = f"Selected: {norm_chosen}" if norm_chosen else "Selected: Not answered"
     pills = (
         status_pill
         + " "
