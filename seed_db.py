@@ -1,179 +1,167 @@
-"""Idempotent database initializer and sample data seeder for `quiz_app.db`.
+"""Idempotent SQLite initializer and deterministic sample data seeder.
 
-Populates sample university quizzes across all 5 core subjects (both Easy and
-Medium difficulty) along with 3 representative student attempts so the History,
-Review, and Database Explorer views work immediately on launch.
+Seeds 10 university quizzes across all five core subjects (`Easy` & `Medium`)
+via `mock_bank.generate_mock_quiz` with fixed seeds (`mode="SEED"`) and 10
+student attempts spanning Mastery (100%), Proficient (~71%), Needs Revision
+(<50%), and unanswered-question edge cases.
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Any
 
-from db import (
-    get_all_attempts,
-    get_all_quizzes,
-    get_dashboard_stats,
-    get_quiz_with_questions,
-    init_db,
-    save_attempt,
-    save_quiz,
-)
+import db
 from mock_bank import generate_mock_quiz
-from schemas import QuizRequest, evaluate_quiz_attempt
+from schemas import QuizRequest
 
-_SEED_QUIZ_SPECS: tuple[tuple[str, str, str, int], ...] = (
-    ("Python Basics", "Core Syntax, Containers & Control Flow", "Easy", 5),
-    ("Python Basics", "Closures, Mutability & Generators", "Medium", 6),
-    ("SQL Fundamentals", "SELECT Queries, Joins & NULL Semantics", "Easy", 5),
-    ("SQL Fundamentals", "Execution Order, Indexes & Transactions", "Medium", 6),
-    ("Data Structures", "Arrays, Stacks, Queues & Binary Trees", "Easy", 5),
-    ("Data Structures", "Amortized Analysis, Graphs & Heaps", "Medium", 6),
-    ("Operating Systems", "Processes, Threads & Virtual Memory", "Easy", 5),
-    ("Operating Systems", "Deadlocks, TLB, COW & Synchronization", "Medium", 6),
-    ("LLM Fundamentals", "Tokens, Prompts, Temperature & RAG", "Easy", 5),
-    ("LLM Fundamentals", "Attention Scaling, KV Cache & Schema Repair", "Medium", 6),
+# (subject, topic, difficulty, num_questions, seed)
+_SEED_QUIZ_SPECS: tuple[tuple[str, str, str, int, int], ...] = (
+    ("Python Basics", "Variables, Lists & Control Flow", "Easy", 5, 101),
+    ("Python Basics", "Scope, Mutability & Exceptions", "Medium", 7, 102),
+    ("SQL Fundamentals", "SELECT, Joins & NULL Handling", "Easy", 5, 103),
+    ("SQL Fundamentals", "Normalisation, Indexes & ACID", "Medium", 7, 104),
+    ("Data Structures", "Stacks, Queues & Binary Trees", "Easy", 5, 105),
+    ("Data Structures", "Heaps, Hashing & Graph Traversal", "Medium", 7, 106),
+    ("Operating Systems", "Processes, Paging & System Calls", "Easy", 5, 107),
+    ("Operating Systems", "Deadlocks, TLB & Synchronisation", "Medium", 7, 108),
+    ("LLM Fundamentals", "Tokens, Embeddings & Prompting", "Easy", 5, 109),
+    ("LLM Fundamentals", "Attention, RAG & Structured Output", "Medium", 7, 110),
+)
+
+# (quiz_index 0..9, student_name, wrong_indices, unanswered_indices)
+_SEED_ATTEMPT_SPECS: tuple[tuple[int, str, tuple[int, ...], tuple[int, ...]], ...] = (
+    (0, "Aarav Sharma", (), ()),              # 5/5 = 100.0% (Mastery)
+    (1, "Meera Nair", (1, 4), ()),            # 5/7 = 71.4% (Proficient)
+    (2, "Rohan Verma", (0, 2, 4), ()),        # 2/5 = 40.0% (Needs Revision)
+    (3, "Ananya Iyer", (), ()),               # 7/7 = 100.0% (Mastery)
+    (4, "Kabir Singh", (1,), (3, 4)),         # 2/5 = 40.0% with 2 unanswered
+    (5, "Aarav Sharma", (2, 5), ()),          # 5/7 = 71.4% (Proficient)
+    (6, "Meera Nair", (), ()),                # 5/5 = 100.0% (Mastery)
+    (7, "Rohan Verma", (0, 2, 4), (6,)),      # 3/7 = 42.9% with 1 unanswered
+    (8, "Ananya Iyer", (1, 3, 4), ()),        # 2/5 = 40.0% (Needs Revision)
+    (9, "Kabir Singh", (0, 6), ()),           # 5/7 = 71.4% (Proficient)
 )
 
 
-def _wrong_option_for(correct_option: str) -> str:
-    """Pick a deterministic distractor letter different from correct_option."""
+def _wrong_choice(correct_option: str) -> str:
+    """Pick a deterministic wrong option letter distinct from `correct_option`."""
     for candidate in ("A", "B", "C", "D"):
         if candidate != correct_option:
             return candidate
     return "A"
 
 
-def seed_database(db_path: str | Path | None = None) -> dict[str, Any]:
-    """Idempotently initialize SQLite and seed sample quizzes and attempts."""
-    target_path = init_db(db_path)
+def _drop_all_tables(db_path: str | Path | None = None) -> None:
+    """Drop all application tables cleanly when resetting the database."""
+    with db.get_conn(db_path) as conn:
+        conn.executescript(
+            """
+            PRAGMA foreign_keys = OFF;
+            DROP TABLE IF EXISTS generation_logs;
+            DROP TABLE IF EXISTS attempt_answers;
+            DROP TABLE IF EXISTS attempts;
+            DROP TABLE IF EXISTS questions;
+            DROP TABLE IF EXISTS quizzes;
+            PRAGMA foreign_keys = ON;
+            """
+        )
 
-    existing_quizzes = get_all_quizzes(db_path=target_path)
-    quiz_index: dict[tuple[str, str, str], int] = {
+
+def seed_database(
+    reset: bool = False,
+    db_path: str | Path | None = None,
+) -> dict[str, int]:
+    """Initialize SQLite and idempotently seed 10 quizzes and 10 student attempts."""
+    if reset:
+        _drop_all_tables(db_path)
+
+    target = db.init_db(db_path)
+    existing_quizzes = db.get_all_quizzes(db_path=target)
+    quiz_lookup: dict[tuple[str, str, str], int] = {
         (q["subject"], q["topic"], q["difficulty"]): int(q["quiz_id"])
         for q in existing_quizzes
     }
 
-    quizzes_inserted = 0
-    for subject, topic, difficulty, count in _SEED_QUIZ_SPECS:
+    seeded_quiz_ids: list[int] = []
+    for subject, topic, difficulty, count, seed_val in _SEED_QUIZ_SPECS:
         key = (subject, topic, difficulty)
-        if key in quiz_index:
+        if key in quiz_lookup:
+            seeded_quiz_ids.append(quiz_lookup[key])
             continue
+
         req = QuizRequest(
             subject=subject,
             topic=topic,
             difficulty=difficulty,  # type: ignore[arg-type]
             num_questions=count,
         )
-        payload = generate_mock_quiz(req)
-        quiz_id = save_quiz(payload, db_path=target_path)
-        quiz_index[key] = quiz_id
-        quizzes_inserted += 1
+        payload, _notice = generate_mock_quiz(req, seed=seed_val)
+        quiz_id = db.save_quiz(
+            payload,
+            meta={
+                "mode": "SEED",
+                "model_used": "mock-bank-seed",
+                "validation_status": "SEED_VALIDATED",
+                "latency_ms": 0,
+                "raw_json": payload.model_dump_json(indent=2),
+            },
+            db_path=target,
+        )
+        quiz_lookup[key] = quiz_id
+        seeded_quiz_ids.append(quiz_id)
 
-    existing_attempts = get_all_attempts(db_path=target_path)
-    attempt_keys: set[tuple[int, str]] = {
+    existing_attempts = db.get_all_attempts(db_path=target)
+    existing_attempt_keys = {
         (int(a["quiz_id"]), str(a["student_name"])) for a in existing_attempts
     }
 
-    # Three realistic student attempts spanning Mastery, Proficient, and Needs Revision tiers.
-    attempt_blueprints: list[tuple[tuple[str, str, str], str, str, str]] = [
-        (
-            ("Python Basics", "Closures, Mutability & Generators", "Medium"),
-            "Aarav Sharma",
-            "Focus Mode",
-            "perfect",
-        ),
-        (
-            ("SQL Fundamentals", "Execution Order, Indexes & Transactions", "Medium"),
-            "Meera Nair",
-            "Exam Sheet Mode",
-            "one_incorrect",
-        ),
-        (
-            ("LLM Fundamentals", "Tokens, Prompts, Temperature & RAG", "Easy"),
-            "Rohan Verma",
-            "Focus Mode",
-            "mixed_with_unanswered",
-        ),
-    ]
-
-    attempts_inserted = 0
-    for quiz_key, student_name, runner_mode, pattern in attempt_blueprints:
-        quiz_id = quiz_index[quiz_key]
-        if (quiz_id, student_name) in attempt_keys:
+    for quiz_idx, student_name, wrong_idxs, unanswered_idxs in _SEED_ATTEMPT_SPECS:
+        quiz_id = seeded_quiz_ids[quiz_idx]
+        if (quiz_id, student_name) in existing_attempt_keys:
             continue
 
-        quiz_data = get_quiz_with_questions(quiz_id, db_path=target_path)
+        quiz_data = db.get_quiz_with_questions(quiz_id, db_path=target)
         if quiz_data is None:
             continue
 
-        questions = quiz_data["questions"]
-        selected_map: dict[int, str | None] = {}
-        for idx, q in enumerate(questions):
-            qid = int(q["question_id"])
-            correct_opt = str(q["correct_option"])
-            if pattern == "perfect":
-                selected_map[qid] = correct_opt
-            elif pattern == "one_incorrect":
-                selected_map[qid] = _wrong_option_for(correct_opt) if idx == 1 else correct_opt
+        answers: dict[int, str | None] = {}
+        wrong_set = set(wrong_idxs)
+        unanswered_set = set(unanswered_idxs)
+
+        for q_idx, question in enumerate(quiz_data["questions"]):
+            qid = int(question["question_id"])
+            correct_opt = str(question["correct_option"])
+            if q_idx in unanswered_set:
+                answers[qid] = None
+            elif q_idx in wrong_set:
+                answers[qid] = _wrong_choice(correct_opt)
             else:
-                if idx == 2:
-                    selected_map[qid] = _wrong_option_for(correct_opt)
-                elif idx == len(questions) - 1:
-                    selected_map[qid] = None
-                else:
-                    selected_map[qid] = correct_opt
+                answers[qid] = correct_opt
 
-        evaluation = evaluate_quiz_attempt(questions, selected_map)
-        answers_payload = {
-            "runner_mode": runner_mode,
-            "correct_count": evaluation.correct_count,
-            "incorrect_count": evaluation.incorrect_count,
-            "unanswered_count": evaluation.unanswered_count,
-            "mastery_badge": evaluation.mastery_badge,
-            "answers": [item.model_dump() for item in evaluation.answers],
-        }
-        save_attempt(
-            quiz_id=quiz_id,
-            student_name=student_name,
-            score=evaluation.score,
-            total_questions=evaluation.total_questions,
-            percentage=evaluation.percentage,
-            answers_json=answers_payload,
-            db_path=target_path,
-        )
-        attempts_inserted += 1
+        db.save_attempt(quiz_id, student_name, answers, db_path=target)
 
-    stats = get_dashboard_stats(db_path=target_path)
-    return {
-        "db_path": str(target_path),
-        "quizzes_inserted": quizzes_inserted,
-        "attempts_inserted": attempts_inserted,
-        "total_quizzes": stats["total_quizzes"],
-        "total_questions": stats["total_questions"],
-        "total_attempts": stats["total_attempts"],
-    }
+    return db.table_counts(db_path=target)
 
 
-def seed_if_empty(db_path: str | Path | None = None) -> dict[str, Any] | None:
-    """Seed sample data automatically only when the quizzes table is empty."""
-    init_db(db_path)
-    stats = get_dashboard_stats(db_path=db_path)
-    if stats["total_quizzes"] == 0:
-        return seed_database(db_path=db_path)
-    return None
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Initialize and seed QuizForge AI SQLite database.")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Drop and recreate all tables before seeding sample data.",
+    )
+    return parser
+
+
+def main() -> None:
+    args = _build_cli_parser().parse_args()
+    counts = seed_database(reset=args.reset)
+    print(f"Database ready at: {db._resolve_target_path()}")
+    for tbl, cnt in counts.items():
+        print(f"  {tbl}: {cnt}")
 
 
 if __name__ == "__main__":
-    summary = seed_database()
-    print(f"Database initialized at: {summary['db_path']}")
-    print(
-        f"Inserted: {summary['quizzes_inserted']} quizzes, "
-        f"{summary['attempts_inserted']} attempts"
-    )
-    print(
-        "Row counts -> "
-        f"quizzes: {summary['total_quizzes']}, "
-        f"questions: {summary['total_questions']}, "
-        f"attempts: {summary['total_attempts']}"
-    )
+    main()

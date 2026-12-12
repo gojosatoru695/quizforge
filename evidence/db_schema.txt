@@ -1,0 +1,68 @@
+# SQLite Schema Dump (quiz_app.db)
+
+-- TABLE: attempt_answers
+CREATE TABLE attempt_answers (
+    attempt_id INTEGER NOT NULL REFERENCES attempts(attempt_id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    selected_option TEXT NULL CHECK(selected_option IN ('A','B','C','D')),
+    is_correct INTEGER NOT NULL CHECK(is_correct IN (0,1)),
+    PRIMARY KEY(attempt_id, question_id)
+);
+
+-- TABLE: attempts
+CREATE TABLE attempts (
+    attempt_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quiz_id INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    student_name TEXT NOT NULL,
+    score INTEGER NOT NULL,
+    total_questions INTEGER NOT NULL,
+    unanswered INTEGER NOT NULL DEFAULT 0,
+    percentage REAL NOT NULL,
+    attempted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: generation_logs
+CREATE TABLE generation_logs (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quiz_id INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK(mode IN ('LIVE_LLM','MOCK_MODE','SEED')),
+    model_used TEXT,
+    validation_status TEXT,
+    latency_ms INTEGER,
+    raw_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: questions
+CREATE TABLE questions (
+    question_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quiz_id INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    question_text TEXT NOT NULL,
+    option_a TEXT NOT NULL,
+    option_b TEXT NOT NULL,
+    option_c TEXT NOT NULL,
+    option_d TEXT NOT NULL,
+    correct_option TEXT NOT NULL CHECK(correct_option IN ('A','B','C','D')),
+    explanation TEXT NOT NULL
+);
+
+-- TABLE: quizzes
+CREATE TABLE quizzes (
+    quiz_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    difficulty TEXT NOT NULL CHECK(difficulty IN ('Easy','Medium')),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: sqlite_sequence
+CREATE TABLE sqlite_sequence(name,seq);
+
+-- INDEX: idx_attempt_answers_attempt_id
+CREATE INDEX idx_attempt_answers_attempt_id ON attempt_answers(attempt_id);
+
+-- INDEX: idx_attempts_quiz_id
+CREATE INDEX idx_attempts_quiz_id ON attempts(quiz_id);
+
+-- INDEX: idx_questions_quiz_id
+CREATE INDEX idx_questions_quiz_id ON questions(quiz_id);

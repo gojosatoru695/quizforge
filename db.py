@@ -1,30 +1,40 @@
-"""SQLite persistence layer (`quiz_app.db`) for quizzes, questions, and student attempts.
+"""SQLite persistence layer (`quiz_app.db`) for QuizForge AI.
 
-Every connection explicitly enables `PRAGMA foreign_keys = ON` and closes
-deterministically so Windows file handles are never leaked across Streamlit
-reruns or pytest temporary directories.
+Manages the five normalized tables (`quizzes`, `questions`, `attempts`,
+`attempt_answers`, `generation_logs`) with `PRAGMA foreign_keys = ON` on every
+connection, single-transaction writes, whitelisted previews, and UTC-to-local
+timestamp conversion for display.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-import json
-import os
+from datetime import datetime, timezone
 from pathlib import Path
+import re
 import sqlite3
-from typing import Any, Iterator
+from typing import Any
 
-from schemas import QuizPayload, get_mastery_badge
+import config
+from schemas import QuizPayload
+import scoring
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parent / "quiz_app.db"
-ALLOWED_TABLES = frozenset({"quizzes", "questions", "attempts"})
+ALLOWED_TABLES: tuple[str, ...] = (
+    "quizzes",
+    "questions",
+    "attempts",
+    "attempt_answers",
+    "generation_logs",
+)
+_ALLOWED_TABLE_SET = frozenset(ALLOWED_TABLES)
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS quizzes (
     quiz_id INTEGER PRIMARY KEY AUTOINCREMENT,
     subject TEXT NOT NULL,
     topic TEXT NOT NULL,
-    difficulty TEXT NOT NULL CHECK(difficulty IN ('Easy', 'Medium')),
+    difficulty TEXT NOT NULL CHECK(difficulty IN ('Easy','Medium')),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -36,7 +46,7 @@ CREATE TABLE IF NOT EXISTS questions (
     option_b TEXT NOT NULL,
     option_c TEXT NOT NULL,
     option_d TEXT NOT NULL,
-    correct_option TEXT NOT NULL CHECK(correct_option IN ('A', 'B', 'C', 'D')),
+    correct_option TEXT NOT NULL CHECK(correct_option IN ('A','B','C','D')),
     explanation TEXT NOT NULL
 );
 
@@ -46,59 +56,129 @@ CREATE TABLE IF NOT EXISTS attempts (
     student_name TEXT NOT NULL,
     score INTEGER NOT NULL,
     total_questions INTEGER NOT NULL,
+    unanswered INTEGER NOT NULL DEFAULT 0,
     percentage REAL NOT NULL,
-    answers_json TEXT NOT NULL,
     attempted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS attempt_answers (
+    attempt_id INTEGER NOT NULL REFERENCES attempts(attempt_id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    selected_option TEXT NULL CHECK(selected_option IN ('A','B','C','D')),
+    is_correct INTEGER NOT NULL CHECK(is_correct IN (0,1)),
+    PRIMARY KEY(attempt_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS generation_logs (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quiz_id INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK(mode IN ('LIVE_LLM','MOCK_MODE','SEED')),
+    model_used TEXT,
+    validation_status TEXT,
+    latency_ms INTEGER,
+    raw_json TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_questions_quiz_id ON questions(quiz_id);
 CREATE INDEX IF NOT EXISTS idx_attempts_quiz_id ON attempts(quiz_id);
+CREATE INDEX IF NOT EXISTS idx_attempt_answers_attempt_id ON attempt_answers(attempt_id);
 """
 
 
-def resolve_db_path(db_path: str | Path | None = None) -> Path:
-    """Resolve target SQLite file path from explicit arg, env var, or default."""
-    if db_path is not None:
-        resolved = Path(db_path)
-    else:
-        env_path = os.getenv("QUIZ_DB_PATH", "").strip()
-        resolved = Path(env_path) if env_path else DEFAULT_DB_PATH
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    return resolved
+def _resolve_target_path(db_path: str | Path | None = None) -> Path:
+    path = Path(db_path) if db_path is not None else config.get_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 @contextmanager
-def _get_connection(db_path: str | Path | None = None) -> Iterator[sqlite3.Connection]:
-    """Yield an initialized SQLite connection with foreign keys enabled."""
-    target = resolve_db_path(db_path)
+def get_conn(db_path: str | Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Open a SQLite connection with FK enforcement, committing or rolling back cleanly."""
+    target = _resolve_target_path(db_path)
     conn = sqlite3.connect(str(target), timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA foreign_keys = ON;")
-        with conn:
-            yield conn
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
 
 def init_db(db_path: str | Path | None = None) -> Path:
-    """Create all required tables and indexes idempotently."""
-    target = resolve_db_path(db_path)
-    with _get_connection(target) as conn:
+    """Create all five SQLite tables and indexes idempotently."""
+    target = _resolve_target_path(db_path)
+    with get_conn(target) as conn:
         conn.executescript(_SCHEMA_SQL)
     return target
 
 
-def save_quiz(payload: QuizPayload | dict[str, Any], db_path: str | Path | None = None) -> int:
-    """Persist a validated QuizPayload and its questions in one atomic transaction."""
-    validated = (
-        payload
-        if isinstance(payload, QuizPayload)
-        else QuizPayload.model_validate(payload)
+def to_local(ts: str | None) -> str:
+    """Convert a stored UTC SQLite timestamp string to local system time for display."""
+    if not ts:
+        return ""
+    raw = str(ts).strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt_utc = datetime.strptime(raw[:19], fmt).replace(tzinfo=timezone.utc)
+            return dt_utc.astimezone().strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+    try:
+        dt_iso = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt_iso.tzinfo is None:
+            dt_iso = dt_iso.replace(tzinfo=timezone.utc)
+        return dt_iso.astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return raw
+
+
+def _extract_generation_meta(
+    payload: QuizPayload,
+    meta: Any | None,
+) -> tuple[str, str, str, int, str]:
+    """Normalize `GenerationResult` or dict metadata into generation_logs columns."""
+    if meta is None:
+        return (
+            "MOCK_MODE",
+            "mock-bank-v2",
+            "VALIDATED",
+            0,
+            payload.model_dump_json(indent=2),
+        )
+    if isinstance(meta, Mapping):
+        mode = str(meta.get("mode", "MOCK_MODE"))
+        model_used = str(meta.get("model_used", ""))
+        validation_status = str(meta.get("validation_status", "VALIDATED"))
+        latency_ms = int(round(float(meta.get("latency_ms", 0) or 0)))
+        raw_json = str(meta.get("raw_json") or payload.model_dump_json(indent=2))
+        return (mode, model_used, validation_status, latency_ms, raw_json)
+
+    mode = str(getattr(meta, "mode", "MOCK_MODE"))
+    model_used = str(getattr(meta, "model_used", ""))
+    validation_status = str(getattr(meta, "validation_status", "VALIDATED"))
+    latency_ms = int(round(float(getattr(meta, "latency_ms", 0) or 0)))
+    raw_json = str(getattr(meta, "raw_json", "") or payload.model_dump_json(indent=2))
+    return (mode, model_used, validation_status, latency_ms, raw_json)
+
+
+def save_quiz(
+    payload: QuizPayload | Mapping[str, Any],
+    meta: Any | None = None,
+    db_path: str | Path | None = None,
+) -> int:
+    """Persist a quiz, its questions, and its generation log in one transaction."""
+    validated = payload if isinstance(payload, QuizPayload) else QuizPayload.model_validate(payload)
+    mode, model_used, validation_status, latency_ms, raw_json = _extract_generation_meta(
+        validated, meta
     )
     init_db(db_path)
 
-    with _get_connection(db_path) as conn:
+    with get_conn(db_path) as conn:
         cursor = conn.execute(
             """
             INSERT INTO quizzes (subject, topic, difficulty)
@@ -108,19 +188,6 @@ def save_quiz(payload: QuizPayload | dict[str, Any], db_path: str | Path | None 
         )
         quiz_id = int(cursor.lastrowid)
 
-        question_rows = [
-            (
-                quiz_id,
-                q.question_text,
-                q.option_a,
-                q.option_b,
-                q.option_c,
-                q.option_d,
-                q.correct_option,
-                q.explanation,
-            )
-            for q in validated.questions
-        ]
         conn.executemany(
             """
             INSERT INTO questions (
@@ -135,15 +202,42 @@ def save_quiz(payload: QuizPayload | dict[str, Any], db_path: str | Path | None 
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            question_rows,
+            [
+                (
+                    quiz_id,
+                    q.question_text,
+                    q.option_a,
+                    q.option_b,
+                    q.option_c,
+                    q.option_d,
+                    q.correct_option,
+                    q.explanation,
+                )
+                for q in validated.questions
+            ],
+        )
+
+        conn.execute(
+            """
+            INSERT INTO generation_logs (
+                quiz_id,
+                mode,
+                model_used,
+                validation_status,
+                latency_ms,
+                raw_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (quiz_id, mode, model_used, validation_status, latency_ms, raw_json),
         )
         return quiz_id
 
 
 def get_all_quizzes(db_path: str | Path | None = None) -> list[dict[str, Any]]:
-    """Return all saved quizzes (newest first) with question and attempt counts."""
+    """Return all quizzes (newest first) with question counts and attempt counts."""
     init_db(db_path)
-    with _get_connection(db_path) as conn:
+    with get_conn(db_path) as conn:
         rows = conn.execute(
             """
             SELECT
@@ -153,7 +247,14 @@ def get_all_quizzes(db_path: str | Path | None = None) -> list[dict[str, Any]]:
                 q.difficulty,
                 q.created_at,
                 COUNT(DISTINCT qs.question_id) AS question_count,
-                COUNT(DISTINCT a.attempt_id) AS attempt_count
+                COUNT(DISTINCT a.attempt_id) AS attempt_count,
+                (
+                    SELECT gl.mode
+                    FROM generation_logs AS gl
+                    WHERE gl.quiz_id = q.quiz_id
+                    ORDER BY gl.log_id DESC
+                    LIMIT 1
+                ) AS generation_mode
             FROM quizzes AS q
             LEFT JOIN questions AS qs ON qs.quiz_id = q.quiz_id
             LEFT JOIN attempts AS a ON a.quiz_id = q.quiz_id
@@ -161,16 +262,22 @@ def get_all_quizzes(db_path: str | Path | None = None) -> list[dict[str, Any]]:
             ORDER BY q.quiz_id DESC
             """
         ).fetchall()
-        return [dict(row) for row in rows]
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["created_at_local"] = to_local(item.get("created_at"))
+            results.append(item)
+        return results
 
 
 def get_quiz_with_questions(
     quiz_id: int,
     db_path: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    """Fetch a single quiz and its ordered questions, or None if missing."""
+    """Return a quiz dict with ordered `questions` and latest `generation_log`, or None."""
     init_db(db_path)
-    with _get_connection(db_path) as conn:
+    with get_conn(db_path) as conn:
         quiz_row = conn.execute(
             """
             SELECT quiz_id, subject, topic, difficulty, created_at
@@ -201,40 +308,69 @@ def get_quiz_with_questions(
             (quiz_id,),
         ).fetchall()
 
-        quiz_dict = dict(quiz_row)
-        quiz_dict["questions"] = [dict(row) for row in question_rows]
-        quiz_dict["question_count"] = len(quiz_dict["questions"])
-        return quiz_dict
+        log_row = conn.execute(
+            """
+            SELECT log_id, mode, model_used, validation_status, latency_ms, raw_json, created_at
+            FROM generation_logs
+            WHERE quiz_id = ?
+            ORDER BY log_id DESC
+            LIMIT 1
+            """,
+            (quiz_id,),
+        ).fetchone()
+
+        result = dict(quiz_row)
+        result["created_at_local"] = to_local(result.get("created_at"))
+        result["questions"] = [dict(r) for r in question_rows]
+        result["question_count"] = len(result["questions"])
+        result["generation_log"] = dict(log_row) if log_row else None
+        return result
 
 
 def save_attempt(
     quiz_id: int,
     student_name: str,
-    score: int,
-    total_questions: int,
-    percentage: float,
-    answers_json: str | dict[str, Any] | list[Any],
+    answers: dict[int, str | None] | Mapping[int | str, str | None],
     db_path: str | Path | None = None,
 ) -> int:
-    """Persist a graded student quiz attempt and return its attempt_id."""
-    init_db(db_path)
-
+    """Score a quiz submission via `scoring.py` and persist attempt + answer rows atomically."""
     cleaned_name = " ".join(student_name.strip().split())
     if not cleaned_name:
-        raise ValueError("student_name cannot be empty.")
-    if total_questions <= 0:
-        raise ValueError("total_questions must be positive.")
-    if score < 0 or score > total_questions:
-        raise ValueError("score must be between 0 and total_questions.")
+        raise ValueError("Student name cannot be blank.")
 
-    if isinstance(answers_json, str):
-        # Validate JSON structure before storing so Review never breaks on parse.
-        json.loads(answers_json)
-        serialized_answers = answers_json
-    else:
-        serialized_answers = json.dumps(answers_json, ensure_ascii=False)
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        quiz_exists = conn.execute(
+            "SELECT 1 FROM quizzes WHERE quiz_id = ?",
+            (quiz_id,),
+        ).fetchone()
+        if quiz_exists is None:
+            raise ValueError(f"Unknown quiz_id: {quiz_id}.")
 
-    with _get_connection(db_path) as conn:
+        question_rows = conn.execute(
+            """
+            SELECT
+                question_id,
+                quiz_id,
+                question_text,
+                option_a,
+                option_b,
+                option_c,
+                option_d,
+                correct_option,
+                explanation
+            FROM questions
+            WHERE quiz_id = ?
+            ORDER BY question_id ASC
+            """,
+            (quiz_id,),
+        ).fetchall()
+        questions = [dict(r) for r in question_rows]
+        if not questions:
+            raise ValueError(f"Quiz {quiz_id} has no questions to score.")
+
+        score_result = scoring.evaluate(questions, answers)
+
         cursor = conn.execute(
             """
             INSERT INTO attempts (
@@ -242,27 +378,50 @@ def save_attempt(
                 student_name,
                 score,
                 total_questions,
-                percentage,
-                answers_json
+                unanswered,
+                percentage
             )
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 quiz_id,
                 cleaned_name,
-                score,
-                total_questions,
-                round(float(percentage), 1),
-                serialized_answers,
+                score_result.score,
+                score_result.total,
+                score_result.unanswered,
+                score_result.percentage,
             ),
         )
-        return int(cursor.lastrowid)
+        attempt_id = int(cursor.lastrowid)
+
+        conn.executemany(
+            """
+            INSERT INTO attempt_answers (
+                attempt_id,
+                question_id,
+                selected_option,
+                is_correct
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (
+                    attempt_id,
+                    int(row.question_id),
+                    row.selected_option,
+                    1 if row.is_correct else 0,
+                )
+                for row in score_result.per_question
+                if row.question_id is not None
+            ],
+        )
+        return attempt_id
 
 
 def get_all_attempts(db_path: str | Path | None = None) -> list[dict[str, Any]]:
-    """Return all recorded attempts (newest first) enriched with quiz metadata."""
+    """Return all attempts (newest first) joined with quiz metadata and mastery tiers."""
     init_db(db_path)
-    with _get_connection(db_path) as conn:
+    with get_conn(db_path) as conn:
         rows = conn.execute(
             """
             SELECT
@@ -274,8 +433,8 @@ def get_all_attempts(db_path: str | Path | None = None) -> list[dict[str, Any]]:
                 a.student_name,
                 a.score,
                 a.total_questions,
+                a.unanswered,
                 a.percentage,
-                a.answers_json,
                 a.attempted_at
             FROM attempts AS a
             INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
@@ -283,61 +442,28 @@ def get_all_attempts(db_path: str | Path | None = None) -> list[dict[str, Any]]:
             """
         ).fetchall()
 
-        results: list[dict[str, Any]] = []
+        attempts: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
-            item["mastery_badge"] = get_mastery_badge(float(item["percentage"]))
-            results.append(item)
-        return results
-
-
-def _extract_answer_lookup(
-    parsed_answers: Any,
-) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
-    """Normalize answers_json into question_id lookup, order lookup, and extra meta."""
-    by_question_id: dict[int, dict[str, Any]] = {}
-    by_order: dict[int, dict[str, Any]] = {}
-    extra_meta: dict[str, Any] = {}
-
-    if isinstance(parsed_answers, dict) and "answers" in parsed_answers:
-        extra_meta = {k: v for k, v in parsed_answers.items() if k != "answers"}
-        entries = parsed_answers.get("answers", [])
-    elif isinstance(parsed_answers, list):
-        entries = parsed_answers
-    elif isinstance(parsed_answers, dict):
-        # Support flat maps like {"1": "A", "2": "C"} as a fallback.
-        for key, selected in parsed_answers.items():
-            try:
-                num_key = int(key)
-            except (TypeError, ValueError):
-                continue
-            record = {"selected_option": selected}
-            by_question_id[num_key] = record
-            by_order[num_key] = record
-        return by_question_id, by_order, extra_meta
-    else:
-        return by_question_id, by_order, extra_meta
-
-    for idx, entry in enumerate(entries, start=1):
-        if not isinstance(entry, dict):
-            continue
-        qid = entry.get("question_id")
-        q_order = entry.get("question_order", idx)
-        if qid is not None:
-            by_question_id[int(qid)] = entry
-        if q_order is not None:
-            by_order[int(q_order)] = entry
-
-    return by_question_id, by_order, extra_meta
+            pct = float(item["percentage"])
+            item["tier"] = scoring.get_mastery_tier(pct)
+            item["correct"] = int(item["score"])
+            item["incorrect"] = max(
+                0,
+                int(item["total_questions"]) - int(item["score"]) - int(item["unanswered"]),
+            )
+            item["attempted_at_local"] = to_local(item.get("attempted_at"))
+            attempts.append(item)
+        return attempts
 
 
 def get_attempt_details(
     attempt_id: int,
     db_path: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    """Return full attempt breakdown, quiz context, and per-question review items."""
+    """Return full attempt, quiz context, and per-question answer breakdown."""
     init_db(db_path)
-    with _get_connection(db_path) as conn:
+    with get_conn(db_path) as conn:
         row = conn.execute(
             """
             SELECT
@@ -349,8 +475,8 @@ def get_attempt_details(
                 a.student_name,
                 a.score,
                 a.total_questions,
+                a.unanswered,
                 a.percentage,
-                a.answers_json,
                 a.attempted_at
             FROM attempts AS a
             INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
@@ -358,95 +484,80 @@ def get_attempt_details(
             """,
             (attempt_id,),
         ).fetchone()
-    if row is None:
-        return None
+        if row is None:
+            return None
 
-    attempt_data = dict(row)
-    quiz_data = get_quiz_with_questions(int(attempt_data["quiz_id"]), db_path=db_path)
-    questions = quiz_data["questions"] if quiz_data else []
+        answer_rows = conn.execute(
+            """
+            SELECT
+                qs.question_id,
+                qs.question_text,
+                qs.option_a,
+                qs.option_b,
+                qs.option_c,
+                qs.option_d,
+                qs.correct_option,
+                qs.explanation,
+                aa.selected_option,
+                aa.is_correct
+            FROM questions AS qs
+            LEFT JOIN attempt_answers AS aa
+                ON aa.question_id = qs.question_id AND aa.attempt_id = ?
+            WHERE qs.quiz_id = ?
+            ORDER BY qs.question_id ASC
+            """,
+            (attempt_id, int(row["quiz_id"])),
+        ).fetchall()
 
-    parsed_answers = json.loads(attempt_data["answers_json"])
-    by_qid, by_order, extra_meta = _extract_answer_lookup(parsed_answers)
-
-    review_items: list[dict[str, Any]] = []
-    correct_count = 0
-    incorrect_count = 0
-    unanswered_count = 0
-
-    for idx, question in enumerate(questions, start=1):
-        qid = int(question["question_id"])
-        answer_entry = by_qid.get(qid) or by_order.get(idx) or {}
-        selected = answer_entry.get("selected_option")
-        if isinstance(selected, str):
-            selected = selected.strip().upper() or None
+    attempt = dict(row)
+    pct = float(attempt["percentage"])
+    per_question: list[dict[str, Any]] = []
+    for idx, ans in enumerate(answer_rows, start=1):
+        selected = ans["selected_option"]
         is_unanswered = selected is None
-        is_correct = (not is_unanswered) and (selected == question["correct_option"])
-
-        if is_unanswered:
-            unanswered_count += 1
-        elif is_correct:
-            correct_count += 1
-        else:
-            incorrect_count += 1
-
-        review_items.append(
+        is_correct = bool(ans["is_correct"])
+        per_question.append(
             {
                 "question_number": idx,
-                "question_id": qid,
-                "question_text": question["question_text"],
-                "option_a": question["option_a"],
-                "option_b": question["option_b"],
-                "option_c": question["option_c"],
-                "option_d": question["option_d"],
-                "correct_option": question["correct_option"],
+                "question_id": int(ans["question_id"]),
+                "question_text": ans["question_text"],
+                "option_a": ans["option_a"],
+                "option_b": ans["option_b"],
+                "option_c": ans["option_c"],
+                "option_d": ans["option_d"],
                 "selected_option": selected,
+                "correct_option": ans["correct_option"],
                 "is_correct": is_correct,
                 "is_unanswered": is_unanswered,
-                "explanation": question["explanation"],
+                "explanation": ans["explanation"],
             }
         )
 
-    attempt_data["mastery_badge"] = get_mastery_badge(float(attempt_data["percentage"]))
-    attempt_data["correct_count"] = correct_count
-    attempt_data["incorrect_count"] = incorrect_count
-    attempt_data["unanswered_count"] = unanswered_count
-    attempt_data["runner_mode"] = extra_meta.get("runner_mode", "Focus Mode")
-    attempt_data["review_items"] = review_items
-    attempt_data["parsed_answers"] = parsed_answers
-    return attempt_data
+    attempt["tier"] = scoring.get_mastery_tier(pct)
+    attempt["correct"] = int(attempt["score"])
+    attempt["incorrect"] = max(
+        0,
+        int(attempt["total_questions"]) - int(attempt["score"]) - int(attempt["unanswered"]),
+    )
+    attempt["attempted_at_local"] = to_local(attempt.get("attempted_at"))
+    attempt["per_question"] = per_question
+    return attempt
 
 
 def get_dashboard_stats(db_path: str | Path | None = None) -> dict[str, Any]:
-    """Compute aggregate KPI metrics across quizzes, questions, and attempts."""
+    """Compute high-level KPI metrics across quizzes, questions, and attempts."""
     init_db(db_path)
-    with _get_connection(db_path) as conn:
-        counts_row = conn.execute(
+    with get_conn(db_path) as conn:
+        counts = conn.execute(
             """
             SELECT
-                (SELECT COUNT(*) FROM quizzes) AS total_quizzes,
-                (SELECT COUNT(*) FROM questions) AS total_questions,
                 (SELECT COUNT(*) FROM attempts) AS total_attempts,
                 (SELECT COALESCE(ROUND(AVG(percentage), 1), 0.0) FROM attempts) AS avg_percentage,
+                (SELECT COUNT(*) FROM quizzes) AS quizzes_created,
+                (SELECT COUNT(*) FROM questions) AS total_questions,
                 (SELECT COALESCE(MAX(percentage), 0.0) FROM attempts) AS best_percentage
             """
         ).fetchone()
-
-        difficulty_rows = conn.execute(
-            """
-            SELECT difficulty, COUNT(*) AS count
-            FROM quizzes
-            GROUP BY difficulty
-            """
-        ).fetchall()
-
-        subject_rows = conn.execute(
-            """
-            SELECT subject, COUNT(*) AS count
-            FROM quizzes
-            GROUP BY subject
-            ORDER BY count DESC, subject ASC
-            """
-        ).fetchall()
 
         best_subject_row = conn.execute(
             """
@@ -459,38 +570,110 @@ def get_dashboard_stats(db_path: str | Path | None = None) -> dict[str, Any]:
             """
         ).fetchone()
 
-        return {
-            "total_quizzes": int(counts_row["total_quizzes"]),
-            "total_questions": int(counts_row["total_questions"]),
-            "total_attempts": int(counts_row["total_attempts"]),
-            "avg_percentage": float(counts_row["avg_percentage"]),
-            "best_percentage": float(counts_row["best_percentage"]),
-            "best_subject": best_subject_row["subject"] if best_subject_row else "N/A",
-            "best_subject_avg": (
-                float(best_subject_row["avg_pct"]) if best_subject_row else 0.0
-            ),
-            "quizzes_by_difficulty": {r["difficulty"]: int(r["count"]) for r in difficulty_rows},
-            "quizzes_by_subject": {r["subject"]: int(r["count"]) for r in subject_rows},
-        }
+    return {
+        "total_attempts": int(counts["total_attempts"]),
+        "avg_percentage": float(counts["avg_percentage"]),
+        "best_subject": best_subject_row["subject"] if best_subject_row else "N/A",
+        "best_subject_avg": float(best_subject_row["avg_pct"]) if best_subject_row else 0.0,
+        "quizzes_created": int(counts["quizzes_created"]),
+        "total_questions": int(counts["total_questions"]),
+        "best_percentage": float(counts["best_percentage"]),
+    }
+
+
+def table_counts(db_path: str | Path | None = None) -> dict[str, int]:
+    """Return exact row counts for all five relational SQLite tables."""
+    init_db(db_path)
+    counts: dict[str, int] = {}
+    with get_conn(db_path) as conn:
+        for tbl in ALLOWED_TABLES:
+            # Table names come strictly from the static ALLOWED_TABLES tuple.
+            row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}").fetchone()
+            counts[tbl] = int(row["cnt"])
+    return counts
 
 
 def get_table_preview(
-    table_name: str,
-    limit: int = 100,
+    table: str,
+    limit: int = 50,
     db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Return read-only rows for an allowlisted SQLite table (Database Explorer)."""
-    if table_name not in ALLOWED_TABLES:
-        raise ValueError(
-            f"Unsupported table '{table_name}'. Allowed tables: {sorted(ALLOWED_TABLES)}."
-        )
-    bounded_limit = max(1, min(int(limit), 500))
+    """Return up to `limit` newest rows from an allowlisted SQLite table."""
+    if table not in _ALLOWED_TABLE_SET:
+        raise ValueError(f"Unsupported table '{table}'. Allowed: {list(ALLOWED_TABLES)}.")
+    bounded = max(1, min(int(limit), 500))
     init_db(db_path)
 
-    with _get_connection(db_path) as conn:
-        # Table name is validated against the static ALLOWED_TABLES frozenset above.
+    with get_conn(db_path) as conn:
         rows = conn.execute(
-            f"SELECT * FROM {table_name} ORDER BY 1 DESC LIMIT ?",
-            (bounded_limit,),
+            f"SELECT * FROM {table} ORDER BY rowid DESC LIMIT ?",
+            (bounded,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [dict(r) for r in rows]
+
+
+def _extract_check_clauses(ddl_text: str) -> list[str]:
+    """Extract balanced `CHECK (...)` expressions from a CREATE TABLE statement."""
+    clauses: list[str] = []
+    for match in re.finditer(r"CHECK\s*\(", ddl_text, flags=re.IGNORECASE):
+        depth = 1
+        idx = match.end()
+        start = idx
+        while idx < len(ddl_text) and depth > 0:
+            ch = ddl_text[idx]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            idx += 1
+        if depth == 0:
+            clauses.append(ddl_text[start : idx - 1].strip())
+    return clauses
+
+
+def get_schema_info(db_path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Inspect columns, primary keys, foreign keys, and CHECK constraints for all tables."""
+    init_db(db_path)
+    schema: dict[str, dict[str, Any]] = {}
+    with get_conn(db_path) as conn:
+        for tbl in ALLOWED_TABLES:
+            col_rows = conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+            fk_rows = conn.execute(f"PRAGMA foreign_key_list({tbl})").fetchall()
+            ddl_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (tbl,),
+            ).fetchone()
+            ddl_text = str(ddl_row["sql"]) if ddl_row and ddl_row["sql"] else ""
+
+            columns = [
+                {
+                    "name": c["name"],
+                    "type": c["type"],
+                    "notnull": bool(c["notnull"]),
+                    "default": c["dflt_value"],
+                    "pk": int(c["pk"]),
+                }
+                for c in col_rows
+            ]
+            primary_key = [
+                c["name"]
+                for c in sorted(columns, key=lambda col: col["pk"])
+                if c["pk"] > 0
+            ]
+            foreign_keys = [
+                {
+                    "from": fk["from"],
+                    "to_table": fk["table"],
+                    "to_column": fk["to"],
+                    "on_delete": fk["on_delete"],
+                }
+                for fk in fk_rows
+            ]
+            schema[tbl] = {
+                "columns": columns,
+                "primary_key": primary_key,
+                "foreign_keys": foreign_keys,
+                "checks": _extract_check_clauses(ddl_text),
+                "ddl": ddl_text,
+            }
+    return schema

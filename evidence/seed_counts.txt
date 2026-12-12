@@ -1,0 +1,26 @@
+# Seed Row Counts (quiz_app.db)
+
+quizzes: 10
+questions: 60
+attempts: 10
+attempt_answers: 60
+generation_logs: 10
+
+# Dashboard Stats
+total_attempts: 10
+avg_percentage: 67.7
+best_subject: Python Basics (85.7%)
+quizzes_created: 10
+total_questions: 60
+
+# Seeded Attempts Breakdown
+attempt #1: Aarav Sharma | Python Basics (Easy) | 5/5 (100.0%, unanswered=0, tier=Mastery)
+attempt #2: Meera Nair | Python Basics (Medium) | 5/7 (71.4%, unanswered=0, tier=Proficient)
+attempt #3: Rohan Verma | SQL Fundamentals (Easy) | 2/5 (40.0%, unanswered=0, tier=Needs Revision)
+attempt #4: Ananya Iyer | SQL Fundamentals (Medium) | 7/7 (100.0%, unanswered=0, tier=Mastery)
+attempt #5: Kabir Singh | Data Structures (Easy) | 2/5 (40.0%, unanswered=2, tier=Needs Revision)
+attempt #6: Aarav Sharma | Data Structures (Medium) | 5/7 (71.4%, unanswered=0, tier=Proficient)
+attempt #7: Meera Nair | Operating Systems (Easy) | 5/5 (100.0%, unanswered=0, tier=Mastery)
+attempt #8: Rohan Verma | Operating Systems (Medium) | 3/7 (42.9%, unanswered=1, tier=Needs Revision)
+attempt #9: Ananya Iyer | LLM Fundamentals (Easy) | 2/5 (40.0%, unanswered=0, tier=Needs Revision)
+attempt #10: Kabir Singh | LLM Fundamentals (Medium) | 5/7 (71.4%, unanswered=0, tier=Proficient)
