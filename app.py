@@ -50,9 +50,16 @@ def _init_session_state() -> None:
         "studio_error": None,
         "active_quiz_id": None,
         "arena_loaded_quiz_id": None,
-        "arena_answers": {},
+        "answers": {},
+        "arena_student_name": "Aarav Sharma",
+        "arena_view_mode": "Focus Mode",
+        "_prev_arena_view_mode": "Focus Mode",
         "arena_q_index": 0,
         "arena_submitted_attempt_id": None,
+        "arena_confirm_unanswered": False,
+        "arena_submission_token": None,
+        "arena_completed_tokens": set(),
+        "history_attempt_id": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:

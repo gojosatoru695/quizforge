@@ -114,6 +114,15 @@ _ADDITIVE_CSS = """
   border-color: var(--indigo) !important;
   color: #FFFFFF !important;
 }
+[class*="st-key-quiz_choice_"] [data-testid="stRadioGroup"] { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+[class*="st-key-quiz_choice_"] [data-testid="stRadioOption"] {
+  width: 100%; background: #0E1525; border: 1px solid rgba(255, 255, 255, .10); border-radius: 12px; padding: 14px 18px;
+  transition: transform .15s ease, border-color .15s ease, background .15s ease;
+}
+[class*="st-key-quiz_choice_"] [data-testid="stRadioOption"]:hover { background: #161F36; border-color: rgba(99, 102, 241, .65); transform: translateY(-1px); }
+[class*="st-key-quiz_choice_"] [data-testid="stRadioOption"]:has(input:checked) {
+  background: rgba(99, 102, 241, .18); border-color: var(--indigo); box-shadow: 0 0 0 1px rgba(99, 102, 241, .50);
+}
 [data-testid="stBaseButton-primary"]:focus-visible,
 [data-testid="stBaseButton-secondary"]:focus-visible,
 [data-testid="stButtonGroup"] button:focus-visible,
@@ -267,6 +276,7 @@ def render_question_card(
     q: Any,
     difficulty: str,
     show_answer: bool = False,
+    show_options: bool = True,
 ) -> str:
     """Return a bordered question card with flex monospace A/B/C/D option badges."""
     question_text = str(_q_field(q, "question_text"))
@@ -278,15 +288,18 @@ def render_question_card(
     if show_answer:
         badges += " " + render_status_pill(f"Answer: {correct_opt}", kind="valid")
 
-    opt_rows: list[str] = []
-    for letter in ("A", "B", "C", "D"):
-        opt_val = _q_field(q, f"option_{letter.lower()}")
-        is_key = show_answer and letter == correct_opt
-        cls = "oa-opt-item is-correct" if is_key else "oa-opt-item"
-        opt_rows.append(
-            f'<div class="{cls}"><span class="oa-keycap">{letter}</span>'
-            f"<span>{_format_rich_text(opt_val)}</span></div>"
-        )
+    options_html = ""
+    if show_options:
+        opt_rows: list[str] = []
+        for letter in ("A", "B", "C", "D"):
+            opt_val = _q_field(q, f"option_{letter.lower()}")
+            is_key = show_answer and letter == correct_opt
+            cls = "oa-opt-item is-correct" if is_key else "oa-opt-item"
+            opt_rows.append(
+                f'<div class="{cls}"><span class="oa-keycap">{letter}</span>'
+                f"<span>{_format_rich_text(opt_val)}</span></div>"
+            )
+        options_html = f'<div class="oa-opt-grid">{"".join(opt_rows)}</div>'
 
     explanation_html = ""
     if show_answer and explanation:
@@ -303,7 +316,7 @@ def render_question_card(
             <div class="oa-pill-row">{badges}</div>
           </div>
           <div class="oa-q-text">{_format_rich_text(question_text)}</div>
-          <div class="oa-opt-grid">{"".join(opt_rows)}</div>
+          {options_html}
           {explanation_html}
         </div>
         """

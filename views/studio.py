@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any
+from uuid import uuid4
 
 from pydantic import ValidationError
 import streamlit as st
@@ -37,11 +38,17 @@ def _keep_valid_difficulty() -> None:
 
 def _launch_quiz_in_arena(quiz_id: int) -> None:
     """Switch cleanly into Student Arena with the newly generated quiz preloaded."""
+    answers_store = st.session_state.setdefault("answers", {})
+    answers_store[quiz_id] = {}
+    for key in [k for k in st.session_state.keys() if str(k).startswith(f"arena_radio_{quiz_id}_")]:
+        del st.session_state[key]
     st.session_state["active_quiz_id"] = quiz_id
+    st.session_state["arena_quiz_selector"] = quiz_id
     st.session_state["arena_loaded_quiz_id"] = quiz_id
-    st.session_state["arena_answers"] = {}
     st.session_state["arena_q_index"] = 0
     st.session_state["arena_submitted_attempt_id"] = None
+    st.session_state["arena_confirm_unanswered"] = False
+    st.session_state["arena_submission_token"] = uuid4().hex
     st.session_state["workspace"] = "Student Arena"
     st.session_state["_prev_workspace"] = "Student Arena"
 
