@@ -122,7 +122,8 @@ _ADDITIVE_CSS = """
   background: rgba(99, 102, 241, .18); border-color: var(--indigo); box-shadow: 0 0 0 1px rgba(99, 102, 241, .50);
 }
 [data-testid="stBaseButton-primary"]:focus-visible, [data-testid="stBaseButton-secondary"]:focus-visible,
-[data-testid="stButtonGroup"] button:focus-visible, [data-testid="stTextInputField"]:focus-visible {
+[data-testid="stButtonGroup"] button:focus-visible, [data-testid="stTextInputField"]:focus-visible,
+[data-testid="stRadioOption"]:has(input:focus-visible) {
   outline: 2px solid var(--indigo) !important; outline-offset: 2px !important;
 }
 .oa-mono, .oa-pill, .oa-eyebrow, .oa-kpi-label, .oa-q-num, .oa-keycap, .oa-progress-head, .oa-inline-code, .oa-opt-tag {

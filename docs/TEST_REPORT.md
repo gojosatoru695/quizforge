@@ -3,7 +3,7 @@
 **Application:** QuizForge AI (`app.py`)  
 **Stack:** Python 3.12.10 · Streamlit 1.68.0 · Pydantic 2.14.4 · SQLite 3 · pytest 9.2.0  
 **Automated Pytest Baseline:** `98 passed` in `pytest -v` (zero skipped, isolated temp `QUIZ_DB_PATH`)  
-**Automated AppTest & Security Matrix:** `35 / 35` UI matrix checks passed · `9 / 9` security/robustness audit checks passed  
+**Automated AppTest & Security Matrix:** `35 / 35` UI matrix checks passed · `12 / 12` Demo Rehearsal steps passed (`AppTest`) · `9 / 9` security/robustness audit checks passed  
 
 > [!IMPORTANT]
 > Only checks executed directly against the current repository code via `pytest`, `AppTest`, or static/runtime audit scripts are marked **PASS**. Interactive live Chromium viewport measurements (`1440x900`, `1280x800`, `1024x768`, collapsed sidebar, browser DevTools Console) and capture of the 10 PNG files into `screenshots/` are marked **BLOCKED** because browser subagent automation was halted by host user takeover (`[BROWSER_USER_TAKEOVER]`) after opening `http://localhost:8501`; exact manual reproduction click-paths are documented in [CAPTURE_GUIDE.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/CAPTURE_GUIDE.md). Live remote LLM HTTP calls are also marked **BLOCKED** in this offline workspace (the LLM integration contract is proven deterministically using a fake OpenAI client in `tests/test_llm_service.py`).

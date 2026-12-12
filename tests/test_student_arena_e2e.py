@@ -182,6 +182,7 @@ def test_student_arena_full_16_step_end_to_end_flow() -> None:
     res_md = "\n".join(m.value for m in at.markdown)
     assert "2 / 5 correct" in res_md
     assert "Needs Revision" in res_md
+    assert "Accuracy Score" in res_md
 
     # Step 12: Filter "Incorrect only", then "All questions".
     def _plain(md_items) -> str:

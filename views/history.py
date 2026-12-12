@@ -183,15 +183,15 @@ def render() -> None:
         table_rows = [
             {
                 "attempt_id": int(a["attempt_id"]),
-                "attempted_at": a["attempted_at_local"] or a["attempted_at"],
                 "student_name": a["student_name"],
                 "subject": a["subject"],
-                "topic": a["topic"],
-                "difficulty": a["difficulty"],
                 "score_display": f"{a['score']}/{a['total_questions']}",
                 "percentage": float(a["percentage"]),
-                "unanswered": int(a["unanswered"]),
                 "tier": a["tier"],
+                "topic": a["topic"],
+                "difficulty": a["difficulty"],
+                "unanswered": int(a["unanswered"]),
+                "attempted_at": a["attempted_at_local"] or a["attempted_at"],
             }
             for a in filtered
         ]
@@ -208,17 +208,17 @@ def render() -> None:
             selection_mode="single-row",
             column_config={
                 "attempt_id": st.column_config.NumberColumn("ID", format="#%d", width="small"),
-                "attempted_at": st.column_config.TextColumn("Date / Time"),
                 "student_name": st.column_config.TextColumn("Student"),
                 "subject": st.column_config.TextColumn("Subject"),
-                "topic": st.column_config.TextColumn("Topic"),
-                "difficulty": st.column_config.TextColumn("Difficulty", width="small"),
                 "score_display": st.column_config.TextColumn("Score", width="small"),
                 "percentage": st.column_config.ProgressColumn(
-                    "Percentage", min_value=0.0, max_value=100.0, format="%.1f%%"
+                    "Accuracy", min_value=0.0, max_value=100.0, format="%.1f%%"
                 ),
-                "unanswered": st.column_config.NumberColumn("Unanswered", width="small"),
-                "tier": st.column_config.TextColumn("Mastery Tier"),
+                "tier": st.column_config.TextColumn("Tier"),
+                "topic": st.column_config.TextColumn("Topic"),
+                "difficulty": st.column_config.TextColumn("Diff", width="small"),
+                "unanswered": st.column_config.NumberColumn("Blank", width="small"),
+                "attempted_at": st.column_config.TextColumn("Attempted"),
             },
         )
 
@@ -296,7 +296,7 @@ def render() -> None:
             "_prev_history_review_filter", "All questions"
         )
 
-    c_filt, c_dl = st.columns([1.2, 1.0], gap="medium")
+    c_filt, c_dl = st.columns([1.2, 1.0], gap="medium", vertical_alignment="bottom")
     with c_filt:
         review_filter = st.segmented_control(
             "Filter Questions",
@@ -305,7 +305,6 @@ def render() -> None:
             on_change=_keep_history_filter,
         )
     with c_dl:
-        st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
         st.download_button(
             "Download review report (.md)",
             data=scoring.build_review_markdown(details),

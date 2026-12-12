@@ -234,7 +234,56 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
         ),
         unsafe_allow_html=True,
     )
+    st.markdown(
+        render_progress_bar(
+            details["correct"],
+            details["total_questions"],
+            label="Accuracy Score",
+        ),
+        unsafe_allow_html=True,
+    )
 
+    r1_c1, r1_c2 = st.columns([1.25, 1.0], gap="medium")
+    with r1_c1:
+        md_report = scoring.build_review_markdown(details)
+        st.download_button(
+            "Download review report (.md)",
+            data=md_report,
+            file_name=f"attempt_{attempt_id}_{_slugify(details['student_name'])}.md",
+            mime="text/markdown",
+            type="primary",
+            key="arena_download_md_btn",
+            width="stretch",
+        )
+    with r1_c2:
+        st.button(
+            "Open in History",
+            key="arena_open_history_btn",
+            width="stretch",
+            on_click=_open_in_history,
+            args=(attempt_id,),
+        )
+
+    r2_c1, r2_c2 = st.columns([1.25, 1.0], gap="medium")
+    with r2_c1:
+        st.button(
+            "Retake quiz",
+            key="arena_retake_btn",
+            width="stretch",
+            on_click=_retake_quiz,
+            args=(quiz_id,),
+        )
+    with r2_c2:
+        st.button(
+            "Choose another quiz",
+            key="arena_choose_other_btn",
+            width="stretch",
+            on_click=_choose_another_quiz,
+            args=(quiz_id,),
+        )
+
+    st.divider()
+    st.markdown("#### Question-by-Question Review")
     if st.session_state.get("arena_review_filter") is None:
         st.session_state["arena_review_filter"] = st.session_state.get(
             "_prev_arena_review_filter", "All questions"
@@ -247,42 +296,6 @@ def _render_results(attempt_id: int, quiz_id: int) -> None:
     )
     active_filter = review_filter or st.session_state.get(
         "_prev_arena_review_filter", "All questions"
-    )
-
-    b1, b2, b3 = st.columns([1.35, 1.0, 1.0], gap="medium")
-    with b1:
-        md_report = scoring.build_review_markdown(details)
-        st.download_button(
-            "Download review report (.md)",
-            data=md_report,
-            file_name=f"attempt_{attempt_id}_{_slugify(details['student_name'])}.md",
-            mime="text/markdown",
-            type="primary",
-            key="arena_download_md_btn",
-            width="stretch",
-        )
-    with b2:
-        st.button(
-            "Retake quiz",
-            key="arena_retake_btn",
-            width="stretch",
-            on_click=_retake_quiz,
-            args=(quiz_id,),
-        )
-    with b3:
-        st.button(
-            "Open in History",
-            key="arena_open_history_btn",
-            width="stretch",
-            on_click=_open_in_history,
-            args=(attempt_id,),
-        )
-
-    st.button(
-        "Choose another quiz",
-        key="arena_choose_other_btn",
-        on_click=_choose_another_quiz,
-        args=(quiz_id,),
     )
 
     items = list(details["per_question"])
@@ -525,13 +538,12 @@ def render() -> None:
     cleaned_name, name_err = _validate_student_name(student_name_raw)
 
     with st.container(border=True):
-        top_info, top_mode, top_back = st.columns([1.8, 1.1, 0.7], gap="medium")
-        with top_info:
-            st.markdown(
-                f"**{quiz_data['subject']}** — {quiz_data['topic']}  \n"
-                f"Difficulty: `{quiz_data['difficulty']}` · `{total_q}` Questions · "
-                f"Student: **{cleaned_name or student_name_raw}**"
-            )
+        st.markdown(
+            f"**{quiz_data['subject']}** — {quiz_data['topic']}  \n"
+            f"Difficulty: `{quiz_data['difficulty']}` · `{total_q}` Questions · "
+            f"Student: **{cleaned_name or student_name_raw}**"
+        )
+        top_mode, top_back = st.columns([1.5, 1.0], gap="medium", vertical_alignment="bottom")
         with top_mode:
             _ensure_view_mode_key()
             view_mode_raw = st.segmented_control(
@@ -541,7 +553,6 @@ def render() -> None:
                 on_change=_keep_view_mode,
             )
         with top_back:
-            st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
             st.button(
                 "Change quiz",
                 key="arena_back_setup_btn",

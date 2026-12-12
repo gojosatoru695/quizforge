@@ -47,6 +47,8 @@ def test_studio_generates_python_basics_easy_5_and_hides_key_until_revealed() ->
     assert "Pydantic v2 Validated ✓" in all_md
     assert "Saved · Quiz #1" in all_md
     assert "Model: mock-bank-v2" in all_md
+    assert at.button("generate_btn").proto.type == "secondary"
+    assert at.button("launch_quiz_btn").proto.type == "primary"
     assert at.toggle("faculty_answer_key").value is False
     assert "✓ Correct" not in all_md
     assert "Faculty Rationale:" not in all_md
@@ -59,6 +61,13 @@ def test_studio_generates_python_basics_easy_5_and_hides_key_until_revealed() ->
     revealed_md = "\n".join(m.value for m in at.markdown)
     assert "✓ Correct" in revealed_md
     assert "Faculty Rationale:" in revealed_md
+    # Verify invalid submission after a valid generation does not show stale preview under error.
+    at.text_input("subject").set_value("   ")
+    at.button("generate_btn").click()
+    at.run()
+    err_md = "\n".join(m.value for m in at.markdown)
+    assert "Invalid Quiz Parameters" in err_md
+    assert "QUESTION 01 / 05" not in err_md
     assert db.table_counts()["quizzes"] == 1
 
 

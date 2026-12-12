@@ -250,9 +250,10 @@ def render() -> None:
                 "Validates 2–60 char subject, 2–100 char topic, and 5–10 MCQs before calling the engine or saving to SQLite."
             )
 
+        existing_result = st.session_state.get("studio_result") is not None and st.session_state.get("studio_quiz_id") is not None
         generate_clicked = st.button(
             "Generate Structured Quiz",
-            type="primary",
+            type="secondary" if existing_result else "primary",
             key="generate_btn",
             width="stretch",
         )
@@ -299,8 +300,11 @@ def render() -> None:
     result: GenerationResult | None = st.session_state.get("studio_result")
     quiz_id: int | None = st.session_state.get("studio_quiz_id")
 
+    if validation_errors:
+        return
+
     if result is None or quiz_id is None:
-        if not validation_errors and not studio_error:
+        if not studio_error:
             _render_empty_state()
         return
 

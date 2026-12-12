@@ -248,7 +248,7 @@ def render() -> None:
                     render_kpi_card(
                         "Connection Status",
                         "Connected ✓" if exists else "Initialized",
-                        hint=f"Path: `{db_path.resolve()}`",
+                        hint=f"`{db_path.name}` · SQLite 3",
                         accent="mint",
                     ),
                     render_kpi_card("File Size", size_label, hint=db_path.name, accent="indigo"),
@@ -261,6 +261,9 @@ def render() -> None:
                 ]
             ),
             unsafe_allow_html=True,
+        )
+        st.caption(
+            f"Database file: `{db_path.resolve()}` · Artifacts: `tests/` (`pytest -v`), `prompt_log/` (`01`–`13`), `docs/TEST_REPORT.md`, `screenshots/`"
         )
 
         count_rows = [
