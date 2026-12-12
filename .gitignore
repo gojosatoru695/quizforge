@@ -1,0 +1,25 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Virtual Environments
+venv/
+.venv/
+
+# Python Bytecode & Caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Local SQLite Runtime Databases
+*.db
+*.db-wal
+*.db-shm
+
+# OS Artifacts
+.DS_Store
+Thumbs.db
