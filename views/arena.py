@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from typing import Any
 from uuid import uuid4
 
@@ -34,11 +35,14 @@ def _go_to_studio() -> None:
 
 
 def _seed_from_arena() -> None:
-    counts = seed_database(reset=False)
-    st.session_state["_pending_seed_toast"] = (
-        f"Database seeded: {counts['quizzes']} quizzes, "
-        f"{counts['questions']} questions, {counts['attempts']} attempts."
-    )
+    try:
+        counts = seed_database(reset=False)
+        st.session_state["_pending_seed_toast"] = (
+            f"Database seeded: {counts['quizzes']} quizzes, "
+            f"{counts['questions']} questions, {counts['attempts']} attempts."
+        )
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        st.session_state["_pending_seed_error"] = f"Database seed failed: {exc}"
 
 
 def _keep_view_mode() -> None:
@@ -149,7 +153,12 @@ def _submit_once(quiz_id: int, student_name: str, answers_map: dict[int, str | N
     if token in completed_tokens or st.session_state.get("arena_submitted_attempt_id") is not None:
         return
 
-    attempt_id = db.save_attempt(quiz_id, student_name, answers_map)
+    st.session_state["arena_submit_error"] = None
+    try:
+        attempt_id = db.save_attempt(quiz_id, student_name, answers_map)
+    except (ValueError, sqlite3.Error) as exc:
+        st.session_state["arena_submit_error"] = f"Could not save attempt: {exc}"
+        return
     completed_tokens.add(token)
     st.session_state["arena_submitted_attempt_id"] = attempt_id
     st.session_state["arena_confirm_unanswered"] = False
@@ -297,7 +306,14 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    quizzes = db.get_all_quizzes()
+    try:
+        quizzes = db.get_all_quizzes()
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Database Read Error", f"Could not load quizzes: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
     if not quizzes:
         with st.container(border=True):
             st.markdown(
@@ -477,6 +493,12 @@ def render() -> None:
             )
 
     st.divider()
+    submit_err = st.session_state.pop("arena_submit_error", None)
+    if submit_err:
+        st.markdown(
+            render_alert("error", "Submission Error", str(submit_err)),
+            unsafe_allow_html=True,
+        )
     cleaned_name, name_err = _validate_student_name(student_name_raw)
 
     if st.session_state.get("arena_confirm_unanswered"):

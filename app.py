@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 import streamlit as st
@@ -77,11 +78,14 @@ def _apply_preset(subject: str, topic: str) -> None:
 
 def _seed_sample_data() -> None:
     """Run idempotent sample DB seeder and queue a toast notification."""
-    counts = seed_database(reset=False)
-    st.session_state["_pending_seed_toast"] = (
-        f"Database ready: {counts['quizzes']} quizzes, "
-        f"{counts['questions']} questions, {counts['attempts']} attempts."
-    )
+    try:
+        counts = seed_database(reset=False)
+        st.session_state["_pending_seed_toast"] = (
+            f"Database ready: {counts['quizzes']} quizzes, "
+            f"{counts['questions']} questions, {counts['attempts']} attempts."
+        )
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        st.session_state["_pending_seed_error"] = config.redact_secret(str(exc))
 
 
 def _keep_valid_workspace() -> None:
@@ -155,16 +159,22 @@ def _render_sidebar() -> None:
             )
 
         st.divider()
-        counts = db.table_counts()
-        st.markdown("**Live Database Counters**")
-        st.markdown(
-            render_sidebar_counters(
-                counts["quizzes"],
-                counts["questions"],
-                counts["attempts"],
-            ),
-            unsafe_allow_html=True,
-        )
+        try:
+            counts = db.table_counts()
+            st.markdown("**Live Database Counters**")
+            st.markdown(
+                render_sidebar_counters(
+                    counts["quizzes"],
+                    counts["questions"],
+                    counts["attempts"],
+                ),
+                unsafe_allow_html=True,
+            )
+        except sqlite3.Error as exc:
+            st.markdown(
+                render_alert("error", "DB Counter Error", str(exc)),
+                unsafe_allow_html=True,
+            )
         st.button(
             "Seed Sample Data",
             key="seed_btn",
@@ -181,13 +191,32 @@ def main() -> None:
         layout="wide",
         initial_sidebar_state="expanded",
     )
-    db.init_db()
     inject_css()
     _init_session_state()
+
+    try:
+        db.init_db()
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert(
+                "error",
+                "Database Initialization Failed",
+                config.redact_secret(str(exc)),
+            ),
+            unsafe_allow_html=True,
+        )
+        return
 
     pending_toast = st.session_state.pop("_pending_seed_toast", None)
     if pending_toast:
         st.toast(pending_toast, icon="✅")
+
+    pending_seed_err = st.session_state.pop("_pending_seed_error", None)
+    if pending_seed_err:
+        st.markdown(
+            render_alert("error", "Sample Seeding Error", str(pending_seed_err)),
+            unsafe_allow_html=True,
+        )
 
     _render_sidebar()
 
@@ -210,7 +239,26 @@ def main() -> None:
         "History & Review": history.render,
         "Database & Validation Lab": lab.render,
     }
-    view_map[active_workspace]()
+    try:
+        view_map[active_workspace]()
+    except (sqlite3.Error, ValueError) as exc:
+        st.markdown(
+            render_alert(
+                "error",
+                "Workspace Operation Failed",
+                config.redact_secret(str(exc)),
+            ),
+            unsafe_allow_html=True,
+        )
+    except Exception as exc:  # pragma: no cover - defensive top-level guard
+        st.markdown(
+            render_alert(
+                "error",
+                "Unexpected Application Error",
+                config.redact_secret(str(exc)),
+            ),
+            unsafe_allow_html=True,
+        )
 
 
 if __name__ == "__main__":

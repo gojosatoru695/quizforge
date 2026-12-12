@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import sqlite3
 from typing import Any
 
 from pydantic import ValidationError
@@ -202,7 +203,14 @@ def render() -> None:
     )
 
     db_path = config.get_db_path()
-    counts = db.table_counts()
+    try:
+        counts = db.table_counts()
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Database Error", f"Could not inspect tables: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
     if db_path.exists():
         stat = db_path.stat()
         size_label = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from typing import Any
 from uuid import uuid4
 
@@ -66,16 +67,37 @@ def _run_generation(req: QuizRequest, *, force_mock: bool) -> None:
     try:
         with st.spinner("Synthesizing conceptual MCQs & validating Pydantic v2 contract..."):
             result = generate_quiz(req, force_mock=force_mock)
-        quiz_id = db.save_quiz(result.payload, result)
+            quiz_id = db.save_quiz(result.payload, result)
         st.session_state["studio_result"] = result
         st.session_state["studio_quiz_id"] = quiz_id
         st.rerun()
     except QuizGenerationError as exc:
         st.session_state["studio_error"] = {
             "user_message": exc.user_message,
-            "detail": exc.detail,
+            "detail": config.redact_secret(exc.detail),
             "request": req.model_dump(),
         }
+    except (sqlite3.Error, ValueError) as exc:
+        st.session_state["studio_error"] = {
+            "user_message": "Database persistence failed after quiz generation.",
+            "detail": config.redact_secret(str(exc)),
+            "request": req.model_dump(),
+        }
+    except Exception as exc:  # pragma: no cover - defensive fallback
+        st.session_state["studio_error"] = {
+            "user_message": "Unexpected error while generating the assessment.",
+            "detail": config.redact_secret(str(exc)),
+            "request": req.model_dump(),
+        }
+
+
+def _switch_to_mock_and_retry() -> None:
+    """Flip sidebar Mock Mode toggle before widget instantiation and queue retry."""
+    st.session_state["use_mock_mode"] = True
+    studio_err = st.session_state.get("studio_error")
+    if studio_err and "request" in studio_err:
+        st.session_state["_pending_mock_retry"] = studio_err["request"]
+        st.session_state["studio_error"] = None
 
 
 def _render_empty_state() -> None:
@@ -124,6 +146,18 @@ def _render_empty_state() -> None:
 
 def render() -> None:
     """Render Workspace 1 (Generate Studio)."""
+    pending_retry = st.session_state.pop("_pending_mock_retry", None)
+    if pending_retry is not None:
+        try:
+            retry_req = QuizRequest.model_validate(pending_retry)
+            _run_generation(retry_req, force_mock=True)
+        except ValidationError as exc:
+            st.session_state["studio_error"] = {
+                "user_message": "Retry parameters failed validation.",
+                "detail": " • ".join(friendly_errors(exc)),
+                "request": pending_retry,
+            }
+
     force_mock = _effective_force_mock()
     mode_pill = (
         render_status_pill("MOCK MODE", kind="mock")
@@ -212,14 +246,12 @@ def render() -> None:
             render_alert("error", str(studio_error["user_message"]), str(detail_msg)),
             unsafe_allow_html=True,
         )
-        if st.button(
+        st.button(
             "Switch to Mock Mode and retry",
             key="switch_mock_retry_btn",
             width="stretch",
-        ):
-            st.session_state["use_mock_mode"] = True
-            retry_req = QuizRequest.model_validate(studio_error["request"])
-            _run_generation(retry_req, force_mock=True)
+            on_click=_switch_to_mock_and_retry,
+        )
 
     result: GenerationResult | None = st.session_state.get("studio_result")
     quiz_id: int | None = st.session_state.get("studio_quiz_id")

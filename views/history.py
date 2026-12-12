@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from typing import Any
 
 import streamlit as st
@@ -32,11 +33,14 @@ def _go_to_arena() -> None:
 
 
 def _seed_from_history() -> None:
-    counts = seed_database(reset=False)
-    st.session_state["_pending_seed_toast"] = (
-        f"Database seeded: {counts['quizzes']} quizzes, "
-        f"{counts['questions']} questions, {counts['attempts']} attempts."
-    )
+    try:
+        counts = seed_database(reset=False)
+        st.session_state["_pending_seed_toast"] = (
+            f"Database seeded: {counts['quizzes']} quizzes, "
+            f"{counts['questions']} questions, {counts['attempts']} attempts."
+        )
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        st.session_state["_pending_seed_error"] = f"Database seed failed: {exc}"
 
 
 def _keep_history_filter() -> None:
@@ -60,7 +64,14 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    stats = db.get_dashboard_stats()
+    try:
+        stats = db.get_dashboard_stats()
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Analytics Unavailable", f"Database read failed: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
     k1, k2, k3, k4 = st.columns(4, gap="medium")
     with k1:
         st.markdown(
@@ -100,7 +111,14 @@ def render() -> None:
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
-    attempts = db.get_all_attempts()
+    try:
+        attempts = db.get_all_attempts()
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Attempt History Unavailable", f"Database read failed: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
     if not attempts:
         with st.container(border=True):
             st.markdown(
