@@ -179,6 +179,18 @@ _ADDITIVE_CSS = """
 .oa-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--indigo) 0%, var(--mint) 100%); transition: width .35s ease; }
 .oa-ring-card { display: flex; align-items: center; gap: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; min-width: 0; }
 .oa-engine-note { font-size: .82rem; color: var(--muted); line-height: 1.4; margin: 6px 0 10px 0; }
+.oa-gate-hero { text-align: center; max-width: 720px; margin: 12px auto 26px auto; }
+.oa-gate-title { font-size: 2.15rem; font-weight: 800; letter-spacing: -.03em; color: #F8FAFC; margin: 10px 0 8px 0; line-height: 1.15; }
+.oa-gate-sub { font-size: 1.05rem; color: var(--muted); line-height: 1.5; margin: 0; }
+.oa-portal-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px 24px 20px; min-height: 245px; transition: border-color .18s ease, transform .18s ease; }
+.oa-portal-card:hover { border-color: rgba(99, 102, 241, .75); transform: translateY(-2px); }
+.oa-portal-card.is-student:hover { border-color: rgba(16, 185, 129, .75); }
+.oa-portal-icon { width: 44px; height: 44px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 14px; }
+.oa-portal-title { font-size: 1.28rem; font-weight: 700; color: #F8FAFC; margin: 0 0 8px 0; }
+.oa-portal-desc { font-size: .94rem; color: #CBD5E1; line-height: 1.5; margin: 0 0 14px 0; }
+.oa-portal-list { margin: 0; padding-left: 18px; color: var(--muted); font-size: .86rem; line-height: 1.65; }
+.oa-sidebar-profile { background: rgba(255, 255, 255, .03); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin: 8px 0 10px 0; }
+.oa-code-chip { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 8px; background: rgba(99, 102, 241, .16); border: 1px solid rgba(99, 102, 241, .45); color: #C7D2FE; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: .84rem; font-weight: 700; letter-spacing: .04em; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
 </style>
 """.strip()
@@ -482,14 +494,88 @@ def render_progress_bar(completed: int, total: int, label: str = "Progress") -> 
     )
 
 
-def render_sidebar_brand() -> str:
+def render_sidebar_brand(
+    role_subtitle: str = "Faculty & Student Assessment Studio",
+) -> str:
     """Return a compact, quiet QuizForge AI header block for the navigation sidebar."""
     return _compact_html(
-        """
+        f"""
         <div class="oa-sidebar-brand">
           <div class="oa-eyebrow" style="margin-bottom:3px;">OBSIDIAN ACADEMIC</div>
           <div class="oa-sidebar-title">QuizForge AI</div>
-          <div class="oa-sidebar-sub">Faculty &amp; Student Assessment Studio</div>
+          <div class="oa-sidebar-sub">{html.escape(role_subtitle)}</div>
+        </div>
+        """
+    )
+
+
+def render_portal_welcome() -> str:
+    """Return the centered Brand + Role Selection header block."""
+    demo_pill = render_status_pill("Demonstration Mode — Simulated Profiles", kind="info")
+    return _compact_html(
+        f"""
+        <div class="oa-gate-hero">
+          <div style="margin-bottom:10px;">
+            <span class="oa-eyebrow" style="margin-right:10px;">QUIZFORGE AI · UNIVERSITY ASSESSMENT PLATFORM</span>
+            {demo_pill}
+          </div>
+          <h1 class="oa-gate-title">Welcome to QuizForge AI</h1>
+          <p class="oa-gate-sub">One platform for creating, delivering and understanding assessments.</p>
+        </div>
+        """
+    )
+
+
+def render_portal_card(
+    role_kind: str,
+    eyebrow: str,
+    title: str,
+    description: str,
+    bullets: Sequence[str],
+) -> str:
+    """Return a high-contrast role portal card with SVG icon and capability list."""
+    is_student = role_kind == "student"
+    card_cls = "oa-portal-card is-student" if is_student else "oa-portal-card"
+    accent_bg = "rgba(16, 185, 129, .14)" if is_student else "rgba(99, 102, 241, .16)"
+    accent_border = "rgba(16, 185, 129, .40)" if is_student else "rgba(99, 102, 241, .45)"
+    stroke_color = "#34D399" if is_student else "#A5B4FC"
+    pill_kind = "valid" if is_student else "live"
+
+    icon_svg = (
+        f'<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="{stroke_color}" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        + (
+            '<path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>'
+            if is_student
+            else '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M7 9h10"/><path d="M7 13h6"/>'
+        )
+        + "</svg>"
+    )
+
+    items_html = "".join(f"<li>{html.escape(b)}</li>" for b in bullets)
+    return _compact_html(
+        f"""
+        <div class="{card_cls}">
+          <div class="oa-portal-icon" style="background:{accent_bg};border:1px solid {accent_border};">
+            {icon_svg}
+          </div>
+          <div style="margin-bottom:8px;">{render_status_pill(eyebrow, kind=pill_kind)}</div>
+          <div class="oa-portal-title">{html.escape(title)}</div>
+          <p class="oa-portal-desc">{html.escape(description)}</p>
+          <ul class="oa-portal-list">{items_html}</ul>
+        </div>
+        """
+    )
+
+
+def render_sidebar_profile_card(name: str, role_label: str, hint: str) -> str:
+    """Return a compact simulated profile badge block for sidebar footers."""
+    return _compact_html(
+        f"""
+        <div class="oa-sidebar-profile">
+          <div class="oa-eyebrow" style="margin-bottom:3px;">{html.escape(role_label)}</div>
+          <div style="font-weight:700;color:#F8FAFC;font-size:.94rem;">{html.escape(name)}</div>
+          <div style="font-size:.78rem;color:#A5B4C8;margin-top:2px;">{html.escape(hint)}</div>
         </div>
         """
     )

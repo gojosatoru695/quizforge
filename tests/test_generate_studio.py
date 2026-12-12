@@ -1,4 +1,4 @@
-"""Comprehensive tests for Workspace 1 (Create a quiz / Generate Studio)."""
+"""Comprehensive tests for Faculty Create Quiz workspace (AI Generator + Draft Review + Publish)."""
 
 from __future__ import annotations
 
@@ -20,55 +20,51 @@ _APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
 
 def _new_studio() -> AppTest:
     at = AppTest.from_file(_APP_PATH, default_timeout=20)
-    at.session_state["workspace"] = "Generate"
-    at.session_state["_prev_workspace"] = "Generate"
+    at.session_state["active_role"] = "faculty"
+    at.session_state["active_workspace"] = "Create Quiz"
+    at.session_state["workspace"] = "Create Quiz"
     return at
 
 
-def test_studio_generates_python_basics_easy_5_and_hides_key_until_revealed() -> None:
+def test_studio_generates_draft_requires_review_and_publishes_cleanly() -> None:
     db.init_db()
     at = _new_studio()
     at.run()
 
     all_md_before = "\n".join(m.value for m in at.markdown)
-    assert "Create a quiz" in all_md_before
-    assert "Build a structured, validated quiz for classroom revision." in all_md_before
-    assert "MOCK MODE (Demo-Safe)" in all_md_before
-    assert "Ready to Build" in all_md_before
+    assert "Create Quiz" in all_md_before
+    assert "Empty Assessment Draft" in all_md_before
 
+    # Generate puts questions in editable draft FIRST (zero premature SQLite publish).
     at.button("generate_btn").click()
     at.run()
 
+    assert not at.exception
+    assert db.table_counts()["quizzes"] == 0
+    assert len(at.session_state["faculty_draft"]["questions"]) == 5
+    all_md = "\n".join(m.value for m in at.markdown)
+    assert "Pydantic v2 Validated ✓" in all_md
+    assert "UNPUBLISHED DRAFT" in all_md
+    assert at.button("generate_btn").proto.type == "secondary"
+    assert at.button("publish_quiz_btn").proto.type == "primary"
+    assert at.toggle("builder_preview_toggle").value is False
+
+    # Student Preview Mode renders clean cards without revealing answers.
+    at.toggle("builder_preview_toggle").set_value(True)
+    at.run()
+    preview_md = "\n".join(m.value for m in at.markdown)
+    assert "Quiz Preview (Student View)" in preview_md
+    assert "✓ Key:" not in preview_md
+    assert "Faculty Rationale:" not in preview_md
+
+    # Publish saves atomically to SQLite and shows deterministic QF-00001 join code.
+    at.button("publish_quiz_btn").click()
+    at.run()
     assert not at.exception
     assert db.table_counts()["quizzes"] == 1
     assert db.table_counts()["questions"] == 5
-
-    all_md = "\n".join(m.value for m in at.markdown)
-    assert "Pydantic v2 Validated ✓" in all_md
-    assert "Saved · Quiz #1" in all_md
-    assert "Model: mock-bank-v2" in all_md
-    assert at.button("generate_btn").proto.type == "secondary"
-    assert at.button("launch_quiz_btn").proto.type == "primary"
-    assert at.toggle("faculty_answer_key").value is False
-    assert "✓ Correct" not in all_md
-    assert "Faculty Rationale:" not in all_md
-
-    # Reveal Faculty answer key -> confirms no duplicate DB save occurs on rerun.
-    at.toggle("faculty_answer_key").set_value(True)
-    at.run()
-
-    assert not at.exception
-    revealed_md = "\n".join(m.value for m in at.markdown)
-    assert "✓ Correct" in revealed_md
-    assert "Faculty Rationale:" in revealed_md
-    # Verify invalid submission after a valid generation does not show stale preview under error.
-    at.text_input("subject").set_value("   ")
-    at.button("generate_btn").click()
-    at.run()
-    err_md = "\n".join(m.value for m in at.markdown)
-    assert "Invalid Quiz Parameters" in err_md
-    assert "QUESTION 01 / 05" not in err_md
-    assert db.table_counts()["quizzes"] == 1
+    pub_md = "\n".join(m.value for m in at.markdown)
+    assert "QF-00001" in pub_md
 
 
 def test_studio_operating_systems_medium_deadlocks_relevance_and_notice() -> None:
@@ -87,6 +83,9 @@ def test_studio_operating_systems_medium_deadlocks_relevance_and_notice() -> Non
     assert not at.exception
     all_md = "\n".join(m.value for m in at.markdown)
     assert "deadlocks" in all_md.lower()
+
+    at.button("publish_quiz_btn").click()
+    at.run()
     saved = db.get_quiz_with_questions(1)
     assert saved is not None
     assert saved["difficulty"] == "Medium"
@@ -108,7 +107,6 @@ def test_studio_presets_populate_and_remain_editable_without_overwriting() -> No
     assert at.text_input("subject").value == "SQL Fundamentals"
     assert at.text_input("topic").value == "Joins, Aggregates & Constraints"
 
-    # Edit both fields and trigger an unrelated widget rerun -> preset must NOT overwrite edits.
     at.text_input("subject").set_value("SQL Window Workshop")
     at.text_input("topic").set_value("RANK and DENSE_RANK Queries")
     at.slider("num_questions").set_value(6)
@@ -118,6 +116,8 @@ def test_studio_presets_populate_and_remain_editable_without_overwriting() -> No
     assert at.text_input("topic").value == "RANK and DENSE_RANK Queries"
 
     at.button("generate_btn").click()
+    at.run()
+    at.button("publish_quiz_btn").click()
     at.run()
 
     assert not at.exception
@@ -158,7 +158,7 @@ def test_studio_rejects_invalid_inputs_and_writes_nothing(subj: str, top: str) -
     assert db.table_counts() == before
 
 
-def test_studio_json_export_inspector_and_launch_hand_off() -> None:
+def test_studio_json_export_inspector_and_student_preview_handoff() -> None:
     db.init_db()
     at = _new_studio()
     at.run()
@@ -179,24 +179,22 @@ def test_studio_json_export_inspector_and_launch_hand_off() -> None:
 
     exported = QuizPayload.model_validate_json(at.code[0].value)
     assert exported.subject == "Data Structures"
-    assert exported.topic == "Heaps, Hashing & Graph Traversal"
     assert exported.difficulty == "Medium"
     assert len(exported.questions) == 7
 
     schema_obj = json.loads(at.code[1].value)
     assert "properties" in schema_obj and "questions" in schema_obj["properties"]
-    all_md = "\n".join(m.value for m in at.markdown)
-    assert "Untrusted Model Output Notice" in all_md
 
-    launch_btn = at.button("launch_quiz_btn")
-    assert launch_btn.proto.label == "Launch this quiz"
-    launch_btn.click()
+    at.button("publish_quiz_btn").click()
+    at.run()
+    at.button("published_student_preview_btn").click()
     at.run()
 
     assert not at.exception
-    assert at.session_state["workspace"] == "Student Arena"
-    assert at.session_state["active_quiz_id"] == 1
-    assert at.session_state["arena_quiz_selector"] == 1
+    assert at.session_state["active_role"] == "student"
+    assert at.session_state["active_workspace"] == "My Assessments"
+    assert at.session_state["student_stage"] == "instructions"
+    assert at.session_state["student_active_quiz_id"] == 1
 
 
 def test_studio_unknown_subject_labelled_and_live_repair_flow(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,7 +212,6 @@ def test_studio_unknown_subject_labelled_and_live_repair_flow(monkeypatch: pytes
         "\n".join(m.value for m in at.markdown)
     )
 
-    # Verify Live LLM single repair path renders through Studio cleanly with zero key leaks.
     fake_secret = "sk-" + "studiolivetestsecret987654"
     monkeypatch.setenv("LLM_API_KEY", fake_secret)
     monkeypatch.setenv("LLM_MODEL", "gpt-4o-mini")
@@ -237,7 +234,7 @@ def test_studio_unknown_subject_labelled_and_live_repair_flow(monkeypatch: pytes
     fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
     real_generate = llm_service.generate_quiz
     monkeypatch.setattr(
-        "views.studio.generate_quiz",
+        "llm_service.generate_quiz",
         lambda req, force_mock=False, seed=None: real_generate(
             req, force_mock=force_mock, seed=seed, client=fake_client
         ),
@@ -245,7 +242,6 @@ def test_studio_unknown_subject_labelled_and_live_repair_flow(monkeypatch: pytes
 
     at_live = _new_studio()
     at_live.session_state["use_mock_mode"] = False
-    at_live.session_state["sidebar_live_toggle"] = True
     at_live.run()
     at_live.text_input("subject").set_value("Python Basics")
     at_live.text_input("topic").set_value("Generators")

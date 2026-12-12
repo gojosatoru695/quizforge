@@ -7,6 +7,8 @@ unit-tested in isolation and reused across DB persistence and UI layers.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import csv
+import io
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -241,3 +243,46 @@ def build_review_markdown(
             ]
         )
     return "\n".join(lines)
+
+
+def build_analytics_csv(attempts: Sequence[Mapping[str, Any]]) -> str:
+    """Export filtered attempt analytics rows cleanly as CSV text."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "attempt_id",
+            "quiz_id",
+            "quiz_code",
+            "student_name",
+            "subject",
+            "topic",
+            "difficulty",
+            "score",
+            "total_questions",
+            "unanswered",
+            "percentage",
+            "mastery_tier",
+            "attempted_at",
+        ]
+    )
+    for row in attempts:
+        pct = float(row.get("percentage", 0.0))
+        writer.writerow(
+            [
+                row.get("attempt_id", ""),
+                row.get("quiz_id", ""),
+                row.get("quiz_code", ""),
+                row.get("student_name", ""),
+                row.get("subject", ""),
+                row.get("topic", ""),
+                row.get("difficulty", ""),
+                row.get("score", 0),
+                row.get("total_questions", 0),
+                row.get("unanswered", 0),
+                pct,
+                row.get("tier") or get_mastery_tier(pct),
+                row.get("attempted_at_local") or row.get("attempted_at") or "",
+            ]
+        )
+    return buf.getvalue()

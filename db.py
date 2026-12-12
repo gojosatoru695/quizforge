@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -137,6 +138,51 @@ def to_local(ts: str | None) -> str:
         return raw
 
 
+def format_quiz_code(quiz_id: int) -> str:
+    """Derive a deterministic student join code cleanly from `quiz_id`."""
+    return f"QF-{int(quiz_id):05d}"
+
+
+def parse_quiz_code(raw_code: str) -> int | None:
+    """Parse a deterministic quiz join code (`QF-00012` or `12`) to positive quiz_id."""
+    cleaned = str(raw_code or "").strip()
+    if not cleaned:
+        return None
+    match = re.fullmatch(r"(?:QF-)?0*(\d+)", cleaned, flags=re.IGNORECASE)
+    if not match:
+        return None
+    val = int(match.group(1))
+    return val if val >= 1 else None
+
+
+def _extract_description_from_raw_json(raw_json: str | None) -> str:
+    """Safely extract optional assessment description stored inside raw_json metadata."""
+    if not raw_json:
+        return ""
+    try:
+        parsed = json.loads(raw_json)
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if isinstance(parsed, dict):
+        return str(parsed.get("description") or "").strip()
+    return ""
+
+
+def _inject_description_json(raw_json: str, description: str) -> str:
+    """Attach optional quiz description inside raw_json without changing DB DDL."""
+    desc = " ".join(description.strip().split())
+    if not desc:
+        return raw_json
+    try:
+        parsed = json.loads(raw_json)
+        if isinstance(parsed, dict):
+            parsed["description"] = desc[:300]
+            return json.dumps(parsed, indent=2)
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return raw_json
+
+
 def _extract_generation_meta(
     payload: QuizPayload,
     meta: Any | None,
@@ -156,6 +202,9 @@ def _extract_generation_meta(
         validation_status = str(meta.get("validation_status", "VALIDATED"))
         latency_ms = int(round(float(meta.get("latency_ms", 0) or 0)))
         raw_json = str(meta.get("raw_json") or payload.model_dump_json(indent=2))
+        desc = str(meta.get("description") or "")
+        if desc:
+            raw_json = _inject_description_json(raw_json, desc)
         return (mode, model_used, validation_status, latency_ms, raw_json)
 
     mode = str(getattr(meta, "mode", "MOCK_MODE"))
@@ -170,12 +219,16 @@ def save_quiz(
     payload: QuizPayload | Mapping[str, Any],
     meta: Any | None = None,
     db_path: str | Path | None = None,
+    *,
+    description: str = "",
 ) -> int:
     """Persist a quiz, its questions, and its generation log in one transaction."""
     validated = payload if isinstance(payload, QuizPayload) else QuizPayload.model_validate(payload)
     mode, model_used, validation_status, latency_ms, raw_json = _extract_generation_meta(
         validated, meta
     )
+    if description.strip():
+        raw_json = _inject_description_json(raw_json, description)
     init_db(db_path)
 
     with get_conn(db_path) as conn:
@@ -235,7 +288,7 @@ def save_quiz(
 
 
 def get_all_quizzes(db_path: str | Path | None = None) -> list[dict[str, Any]]:
-    """Return all quizzes (newest first) with question counts and attempt counts."""
+    """Return all quizzes (newest first) with counts, avg score, code, and metadata."""
     init_db(db_path)
     with get_conn(db_path) as conn:
         rows = conn.execute(
@@ -248,13 +301,35 @@ def get_all_quizzes(db_path: str | Path | None = None) -> list[dict[str, Any]]:
                 q.created_at,
                 COUNT(DISTINCT qs.question_id) AS question_count,
                 COUNT(DISTINCT a.attempt_id) AS attempt_count,
+                COALESCE(ROUND(AVG(a.percentage), 1), 0.0) AS avg_percentage,
                 (
                     SELECT gl.mode
                     FROM generation_logs AS gl
                     WHERE gl.quiz_id = q.quiz_id
                     ORDER BY gl.log_id DESC
                     LIMIT 1
-                ) AS generation_mode
+                ) AS generation_mode,
+                (
+                    SELECT gl.model_used
+                    FROM generation_logs AS gl
+                    WHERE gl.quiz_id = q.quiz_id
+                    ORDER BY gl.log_id DESC
+                    LIMIT 1
+                ) AS model_used,
+                (
+                    SELECT gl.validation_status
+                    FROM generation_logs AS gl
+                    WHERE gl.quiz_id = q.quiz_id
+                    ORDER BY gl.log_id DESC
+                    LIMIT 1
+                ) AS validation_status,
+                (
+                    SELECT gl.raw_json
+                    FROM generation_logs AS gl
+                    WHERE gl.quiz_id = q.quiz_id
+                    ORDER BY gl.log_id DESC
+                    LIMIT 1
+                ) AS latest_raw_json
             FROM quizzes AS q
             LEFT JOIN questions AS qs ON qs.quiz_id = q.quiz_id
             LEFT JOIN attempts AS a ON a.quiz_id = q.quiz_id
@@ -266,7 +341,11 @@ def get_all_quizzes(db_path: str | Path | None = None) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
+            raw_meta = item.pop("latest_raw_json", None)
+            item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+            item["description"] = _extract_description_from_raw_json(raw_meta)
             item["created_at_local"] = to_local(item.get("created_at"))
+            item["avg_percentage"] = float(item.get("avg_percentage") or 0.0)
             results.append(item)
         return results
 
@@ -275,7 +354,7 @@ def get_quiz_with_questions(
     quiz_id: int,
     db_path: str | Path | None = None,
 ) -> dict[str, Any] | None:
-    """Return a quiz dict with ordered `questions` and latest `generation_log`, or None."""
+    """Return a quiz dict with ordered `questions`, `quiz_code`, and latest `generation_log`."""
     init_db(db_path)
     with get_conn(db_path) as conn:
         quiz_row = conn.execute(
@@ -320,11 +399,129 @@ def get_quiz_with_questions(
         ).fetchone()
 
         result = dict(quiz_row)
+        result["quiz_code"] = format_quiz_code(int(result["quiz_id"]))
+        result["description"] = _extract_description_from_raw_json(
+            log_row["raw_json"] if log_row else None
+        )
         result["created_at_local"] = to_local(result.get("created_at"))
         result["questions"] = [dict(r) for r in question_rows]
         result["question_count"] = len(result["questions"])
         result["generation_log"] = dict(log_row) if log_row else None
         return result
+
+
+def duplicate_quiz(quiz_id: int, db_path: str | Path | None = None) -> int:
+    """Clone an existing quiz and its questions cleanly without altering the original."""
+    existing = get_quiz_with_questions(quiz_id, db_path=db_path)
+    if existing is None or not existing["questions"]:
+        raise ValueError(f"Quiz #{quiz_id} not found or contains no questions.")
+
+    orig_topic = str(existing["topic"]).strip()
+    suffix = " (Copy)"
+    new_topic = (
+        orig_topic
+        if orig_topic.endswith(suffix)
+        else f"{orig_topic[: max(1, 100 - len(suffix))]}{suffix}"
+    )
+
+    payload = QuizPayload(
+        subject=existing["subject"],
+        topic=new_topic,
+        difficulty=existing["difficulty"],
+        questions=[
+            {
+                "question_text": q["question_text"],
+                "option_a": q["option_a"],
+                "option_b": q["option_b"],
+                "option_c": q["option_c"],
+                "option_d": q["option_d"],
+                "correct_option": q["correct_option"],
+                "explanation": q["explanation"],
+            }
+            for q in existing["questions"]
+        ],
+    )
+    return save_quiz(
+        payload,
+        meta={
+            "mode": "MOCK_MODE",
+            "model_used": "faculty-duplicate",
+            "validation_status": "DUPLICATED_VALIDATED",
+            "latency_ms": 0,
+        },
+        db_path=db_path,
+        description=str(existing.get("description") or ""),
+    )
+
+
+def delete_quiz(quiz_id: int, db_path: str | Path | None = None) -> bool:
+    """Delete a quiz by ID cleanly (cascades to questions, attempts, answers, and logs)."""
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        cur = conn.execute("DELETE FROM quizzes WHERE quiz_id = ?", (quiz_id,))
+        return cur.rowcount > 0
+
+
+def get_question_bank(
+    *,
+    search: str = "",
+    subject: str = "",
+    topic: str = "",
+    difficulty: str = "",
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Query stored questions across quizzes using parameterized filters (read-only)."""
+    init_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if search.strip():
+        like = f"%{search.strip()}%"
+        clauses.append("(qs.question_text LIKE ? OR qs.explanation LIKE ? OR q.topic LIKE ?)")
+        params.extend([like, like, like])
+    if subject.strip() and subject != "All subjects":
+        clauses.append("q.subject = ?")
+        params.append(subject.strip())
+    if topic.strip() and topic != "All topics":
+        clauses.append("q.topic LIKE ?")
+        params.append(f"%{topic.strip()}%")
+    if difficulty.strip() and difficulty in ("Easy", "Medium"):
+        clauses.append("q.difficulty = ?")
+        params.append(difficulty.strip())
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                qs.question_id,
+                qs.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                q.created_at,
+                qs.question_text,
+                qs.option_a,
+                qs.option_b,
+                qs.option_c,
+                qs.option_d,
+                qs.correct_option,
+                qs.explanation
+            FROM questions AS qs
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            {where_sql}
+            ORDER BY qs.question_id DESC
+            """,
+            tuple(params),
+        ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+        item["created_at_local"] = to_local(item.get("created_at"))
+        results.append(item)
+    return results
 
 
 def save_attempt(
@@ -453,8 +650,57 @@ def get_all_attempts(db_path: str | Path | None = None) -> list[dict[str, Any]]:
                 int(item["total_questions"]) - int(item["score"]) - int(item["unanswered"]),
             )
             item["attempted_at_local"] = to_local(item.get("attempted_at"))
+            item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
             attempts.append(item)
         return attempts
+
+
+def get_student_attempts(
+    student_name: str,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return stored attempts scoped strictly to one student name (newest first)."""
+    cleaned_name = " ".join(student_name.strip().split())
+    if not cleaned_name:
+        return []
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                a.attempt_id,
+                a.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                a.student_name,
+                a.score,
+                a.total_questions,
+                a.unanswered,
+                a.percentage,
+                a.attempted_at
+            FROM attempts AS a
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            WHERE a.student_name = ?
+            ORDER BY a.attempt_id DESC
+            """,
+            (cleaned_name,),
+        ).fetchall()
+
+    attempts: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        pct = float(item["percentage"])
+        item["tier"] = scoring.get_mastery_tier(pct)
+        item["correct"] = int(item["score"])
+        item["incorrect"] = max(
+            0,
+            int(item["total_questions"]) - int(item["score"]) - int(item["unanswered"]),
+        )
+        item["attempted_at_local"] = to_local(item.get("attempted_at"))
+        item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+        attempts.append(item)
+    return attempts
 
 
 def get_attempt_details(
@@ -540,6 +786,7 @@ def get_attempt_details(
         int(attempt["total_questions"]) - int(attempt["score"]) - int(attempt["unanswered"]),
     )
     attempt["attempted_at_local"] = to_local(attempt.get("attempted_at"))
+    attempt["quiz_code"] = format_quiz_code(int(attempt["quiz_id"]))
     attempt["per_question"] = per_question
     return attempt
 
@@ -555,7 +802,8 @@ def get_dashboard_stats(db_path: str | Path | None = None) -> dict[str, Any]:
                 (SELECT COALESCE(ROUND(AVG(percentage), 1), 0.0) FROM attempts) AS avg_percentage,
                 (SELECT COUNT(*) FROM quizzes) AS quizzes_created,
                 (SELECT COUNT(*) FROM questions) AS total_questions,
-                (SELECT COALESCE(MAX(percentage), 0.0) FROM attempts) AS best_percentage
+                (SELECT COALESCE(MAX(percentage), 0.0) FROM attempts) AS best_percentage,
+                (SELECT COALESCE(MIN(percentage), 0.0) FROM attempts) AS lowest_percentage
             """
         ).fetchone()
 
@@ -578,7 +826,220 @@ def get_dashboard_stats(db_path: str | Path | None = None) -> dict[str, Any]:
         "quizzes_created": int(counts["quizzes_created"]),
         "total_questions": int(counts["total_questions"]),
         "best_percentage": float(counts["best_percentage"]),
+        "lowest_percentage": float(counts["lowest_percentage"]),
     }
+
+
+def get_subject_performance(
+    student_name: str | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Aggregate attempt counts and scores grouped by subject (optionally per student)."""
+    init_db(db_path)
+    params: tuple[Any, ...] = ()
+    where_sql = ""
+    if student_name is not None:
+        cleaned = " ".join(student_name.strip().split())
+        if not cleaned:
+            return []
+        where_sql = "WHERE a.student_name = ?"
+        params = (cleaned,)
+
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                q.subject,
+                COUNT(*) AS attempt_count,
+                ROUND(AVG(a.percentage), 1) AS avg_percentage,
+                ROUND(MAX(a.percentage), 1) AS best_percentage,
+                ROUND(MIN(a.percentage), 1) AS lowest_percentage
+            FROM attempts AS a
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            {where_sql}
+            GROUP BY q.subject
+            ORDER BY avg_percentage DESC, attempt_count DESC, q.subject ASC
+            """,
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_quiz_performance_summary(db_path: str | Path | None = None) -> list[dict[str, Any]]:
+    """Aggregate attempt volume and score spread for every stored quiz."""
+    init_db(db_path)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                q.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                COUNT(DISTINCT qs.question_id) AS question_count,
+                COUNT(DISTINCT a.attempt_id) AS attempt_count,
+                COALESCE(ROUND(AVG(a.percentage), 1), 0.0) AS avg_percentage,
+                COALESCE(ROUND(MAX(a.percentage), 1), 0.0) AS highest_percentage,
+                COALESCE(ROUND(MIN(a.percentage), 1), 0.0) AS lowest_percentage
+            FROM quizzes AS q
+            LEFT JOIN questions AS qs ON qs.quiz_id = q.quiz_id
+            LEFT JOIN attempts AS a ON a.quiz_id = q.quiz_id
+            GROUP BY q.quiz_id
+            ORDER BY attempt_count DESC, q.quiz_id DESC
+            """
+        ).fetchall()
+    results: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+        results.append(item)
+    return results
+
+
+def get_incorrect_question_hotspots(
+    *,
+    subject: str | None = None,
+    quiz_id: int | None = None,
+    student_name: str | None = None,
+    difficulty: str | None = None,
+    limit: int = 12,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Aggregate missed/unanswered question counts from stored `attempt_answers`."""
+    init_db(db_path)
+    clauses = ["aa.is_correct = 0"]
+    params: list[Any] = []
+    if subject and subject != "All subjects":
+        clauses.append("q.subject = ?")
+        params.append(subject)
+    if quiz_id is not None:
+        clauses.append("q.quiz_id = ?")
+        params.append(int(quiz_id))
+    if student_name and student_name != "All students":
+        clauses.append("a.student_name = ?")
+        params.append(student_name)
+    if difficulty and difficulty in ("Easy", "Medium"):
+        clauses.append("q.difficulty = ?")
+        params.append(difficulty)
+
+    where_sql = " AND ".join(clauses)
+    bounded = max(1, min(int(limit), 50))
+    params.append(bounded)
+
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                qs.question_id,
+                q.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                qs.question_text,
+                qs.correct_option,
+                COUNT(*) AS miss_count,
+                SUM(CASE WHEN aa.selected_option IS NULL THEN 1 ELSE 0 END) AS unanswered_count
+            FROM attempt_answers AS aa
+            INNER JOIN attempts AS a ON a.attempt_id = aa.attempt_id
+            INNER JOIN questions AS qs ON qs.question_id = aa.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            WHERE {where_sql}
+            GROUP BY qs.question_id
+            ORDER BY miss_count DESC, q.quiz_id DESC, qs.question_id ASC
+            LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+    results: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+        results.append(item)
+    return results
+
+
+def get_student_summary(student_name: str, db_path: str | Path | None = None) -> dict[str, Any]:
+    """Compute summary metrics strictly for one student from stored attempts."""
+    init_db(db_path)
+    cleaned = " ".join(student_name.strip().split())
+    with get_conn(db_path) as conn:
+        quizzes_avail = int(conn.execute("SELECT COUNT(*) FROM quizzes").fetchone()[0])
+        if not cleaned:
+            return {
+                "student_name": "",
+                "quizzes_available": quizzes_avail,
+                "completed_attempts": 0,
+                "avg_percentage": 0.0,
+                "best_percentage": 0.0,
+                "lowest_percentage": 0.0,
+                "best_subject": "N/A",
+                "best_subject_avg": 0.0,
+                "latest_attempt_id": None,
+            }
+        agg = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS completed_attempts,
+                COALESCE(ROUND(AVG(percentage), 1), 0.0) AS avg_percentage,
+                COALESCE(ROUND(MAX(percentage), 1), 0.0) AS best_percentage,
+                COALESCE(ROUND(MIN(percentage), 1), 0.0) AS lowest_percentage,
+                MAX(attempt_id) AS latest_attempt_id
+            FROM attempts
+            WHERE student_name = ?
+            """,
+            (cleaned,),
+        ).fetchone()
+    subj_perf = get_subject_performance(student_name=cleaned, db_path=db_path)
+    best_subj = subj_perf[0] if subj_perf else None
+    return {
+        "student_name": cleaned,
+        "quizzes_available": quizzes_avail,
+        "completed_attempts": int(agg["completed_attempts"]),
+        "avg_percentage": float(agg["avg_percentage"]),
+        "best_percentage": float(agg["best_percentage"]),
+        "lowest_percentage": float(agg["lowest_percentage"]),
+        "best_subject": str(best_subj["subject"]) if best_subj else "N/A",
+        "best_subject_avg": float(best_subj["avg_percentage"]) if best_subj else 0.0,
+        "latest_attempt_id": int(agg["latest_attempt_id"]) if agg["latest_attempt_id"] else None,
+    }
+
+
+def get_student_revision_topics(
+    student_name: str,
+    limit: int = 8,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return topics where this specific student missed or left questions unanswered."""
+    cleaned = " ".join(student_name.strip().split())
+    if not cleaned:
+        return []
+    init_db(db_path)
+    bounded = max(1, min(int(limit), 30))
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT
+                q.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                COUNT(*) AS missed_questions
+            FROM attempt_answers AS aa
+            INNER JOIN attempts AS a ON a.attempt_id = aa.attempt_id
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            WHERE a.student_name = ? AND aa.is_correct = 0
+            GROUP BY q.quiz_id
+            ORDER BY missed_questions DESC, MAX(a.attempt_id) DESC
+            LIMIT ?
+            """,
+            (cleaned, bounded),
+        ).fetchall()
+    results: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+        results.append(item)
+    return results
 
 
 def table_counts(db_path: str | Path | None = None) -> dict[str, int]:

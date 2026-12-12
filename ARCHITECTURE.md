@@ -2,7 +2,7 @@
 
 ## 1. System Overview
 
-**QuizForge AI** is a modular, single-user assessment platform built for university faculty and undergraduate learners. It transforms faculty topic specifications into strict, Pydantic v2–validated multiple-choice assessments via any OpenAI-compatible API or a deterministic offline Mock Mode backed by 120 curated MCQs and 20 fallback templates, persists all records inside a normalized 5-table SQLite database (`quiz_app.db`), grades attempts deterministically, and exposes four cohesive workspaces inside an **Obsidian Academic** Streamlit interface.
+**QuizForge AI** is a dual-portal university assessment platform separating educator authoring/analytics from student quiz-taking while sharing one normalized 5-table SQLite database (`quiz_app.db`). Built strictly on Python `3.10+`, Streamlit (`Obsidian Academic`), Pydantic v2, `python-dotenv`, and the `openai` SDK, it supports both provider-independent Live LLM quiz generation and deterministic offline Mock Mode alongside a full Manual Quiz Builder, join codes (`QF-xxxxx`), student-isolated assessment state, and Faculty analytics/database inspection.
 
 ---
 
@@ -10,12 +10,12 @@
 
 | Layer | Technology | Implemented Configuration |
 | :--- | :--- | :--- |
-| **Runtime** | Python `3.10+` | Tested on Python `3.12.10` inside isolated `.venv` |
-| **Web UI** | Streamlit `>=1.50.0,<2.0.0` | Installed `1.68.0`; wide layout, dark base theme in `.streamlit/config.toml` |
+| **Runtime** | Python `3.10+` | Verified on Python `3.12.10` inside `.venv` |
+| **Web UI** | Streamlit `>=1.50.0,<2.0.0` | Installed `1.68.0`; dark base theme + Google Fonts in `.streamlit/config.toml` |
 | **Validation** | Pydantic v2 (`>=2.7.0,<3.0.0`) | `QuizRequest`, `QuizPayload`, `MCQItem`, `GenerationResult`, `ScoreResult` |
-| **AI Client** | `openai` SDK (`>=1.45.0`) + `python-dotenv` | OpenAI-compatible `base_url`, `response_format={"type": "json_object"}` fallback |
+| **AI Client** | `openai` SDK (`>=1.45.0`) + `python-dotenv` | OpenAI-compatible `base_url`, `response_format` fallback, `test_llm_connection()` |
 | **Database** | SQLite 3 (`sqlite3`) | `quiz_app.db` (overridable via `QUIZ_DB_PATH`), `PRAGMA foreign_keys = ON` |
-| **Testing** | `pytest` (`>=8.0.0`) + `AppTest` | `98` automated unit, integration, smoke, and end-to-end tests |
+| **Testing** | `pytest` (`>=8.0.0`) + `AppTest` | `116` automated tests across `10` modular test files (`QUIZ_DB_PATH` isolated) |
 
 ---
 
@@ -23,69 +23,73 @@
 
 ```text
 ai-quiz-generator/
-├── .streamlit/config.toml        # Obsidian Academic theme, sidebar colors, Plus Jakarta Sans & JetBrains Mono
-├── .env.example                  # Secret-free provider presets (OpenAI, Gemini OpenAI-compat, Groq, OpenRouter)
+├── .streamlit/config.toml        # Obsidian Academic palette, sidebar surface & Google Fonts
+├── .env.example                  # Secret-free provider presets (OpenAI, Gemini, Groq, OpenRouter, NIM)
 ├── .gitignore                    # Excludes .env, .venv/, __pycache__/, .pytest_cache/, quiz_app.db
-├── app.py                        # Thin shell: page config, DB init, CSS injection, single left-sidebar nav
-├── config.py                     # .env loader, dynamic call-time env lookup, placeholder rejection, key redaction
-├── schemas.py                    # Pydantic v2 input & MCQ output contracts + friendly_errors() formatter
-├── llm_prompts.py                # Delimited SYSTEM_PROMPT, build_user_prompt(), build_repair_prompt()
-├── llm_service.py                # Live LLM orchestration, extract_json(), 1-shot repair, Mock Mode switch
+├── app.py                        # Entry router: page config, DB init, CSS, Role Gate / Portal routing
+├── config.py                     # .env root loader, QUIZ_DB_PATH lookup, placeholder check, redaction
+├── schemas.py                    # Pydantic v2 input & MCQ output contracts + friendly_errors()
+├── llm_prompts.py                # Delimited lecturer SYSTEM_PROMPT, build_user_prompt(), build_repair_prompt()
+├── llm_service.py                # OpenAI-compat client, extract_json(), 1-shot repair, test_llm_connection()
 ├── mock_bank.py                  # Subject resolver (exact/alias/difflib), tag ranking, option shuffle, templates
-├── scoring.py                    # Pure deterministic grading (evaluate, mastery tiers, Markdown report export)
-├── db.py                         # 5-table SQLite schema, FK cascade CRUD, parameterized SQL, allowlisted previews
+├── scoring.py                    # Pure deterministic grading, mastery tiers, Markdown & CSV report builders
+├── db.py                         # 5-table schema, deterministic QF-xxxxx join codes, analytics & student queries
 ├── seed_db.py                    # Idempotent CLI & UI seeder (10 quizzes, 60 questions, 10 fictional attempts)
-├── styles.py                     # 111-line DOM-verified additive CSS + HTML-escaped UI rendering components
+├── styles.py                     # 125-line DOM-verified additive CSS + escaped HTML UI & portal card helpers
 ├── data/mock_bank/               # 5 JSON banks (12 Easy + 12 Medium per subject = 120 curated MCQs)
-├── views/                        # Workspace UI modules decoupled from business logic
-│   ├── __init__.py
-│   ├── studio.py                 # Workspace 1: Generate / Faculty Quiz Studio
-│   ├── arena.py                  # Workspace 2: Student Arena & Results Breakdown
-│   ├── history.py                # Workspace 3: History & Review Analytics
-│   └── lab.py                    # Workspace 4: Database & Validation Lab
-├── tests/                        # 9 modular pytest suites + shared QUIZ_DB_PATH fixtures (98 tests)
+├── views/
+│   ├── role_gate.py              # Opening Role Selection screen (Faculty Portal / Student Portal)
+│   ├── faculty_portal.py         # Faculty 7-workspace sidebar, Dr. Ananya Rao profile, Live/Mock engine UI
+│   ├── faculty_builder.py        # Faculty Create Quiz: AI Generator draft studio + Manual Quiz Builder
+│   ├── faculty_catalog.py        # Faculty Overview, Question Bank (copy-to-draft), My Quizzes, Assignments
+│   ├── student_portal.py         # Student 6-workspace sidebar, demo student switcher, Home/Discover/Progress
+│   ├── arena.py                  # Student- & quiz-isolated quiz runner (Focus/Exam), confirmation, results
+│   ├── history.py                # Faculty Results & Analytics (4 filters, breakdowns, hotspots, exports)
+│   ├── lab.py                    # Faculty-only Database & Validation Lab (5 tables, ER chart, fault/parser lab)
+│   └── studio.py                 # Legacy compatibility alias delegating cleanly to faculty_builder.render
+├── tests/                        # 10 pytest modules + temporary SQLite fixtures (116 tests total)
 ├── docs/                         # REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
-├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt, dev/
-├── prompt_log/                   # Verbatim prompt history (01–06, 08–12)
-└── screenshots/                  # CAPTURE_GUIDE.md + destination for 10 submission PNGs
+├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
+├── prompt_log/                   # Verbatim saved prompts (01–06, 08–13)
+└── screenshots/                  # CAPTURE_GUIDE.md + destination directory for submission PNGs
 ```
 
 ---
 
-## 4. End-to-End Architecture & Data Flow
+## 4. Dual-Portal Workflow & Data Flow
 
 ```mermaid
 flowchart TD
-    UI_G["views/studio.py<br/>Faculty Quiz Inputs"] --> VAL_IN["schemas.py<br/>QuizRequest Validation"]
-    VAL_IN -->|Invalid Input| ERR_UI["Inline Field Error Alert<br/>(No API/DB call)"]
-    VAL_IN -->|Valid Request| SVC["llm_service.py<br/>generate_quiz(req, force_mock)"]
+    ENTRY["app.py Entry Router<br/>active_role: None | faculty | student"] --> GATE["views/role_gate.py<br/>Welcome to QuizForge AI"]
+    GATE -->|Enter Faculty Workspace| FAC_NAV["views/faculty_portal.py<br/>7 Independent Faculty Sections"]
+    GATE -->|Enter Student Workspace| STU_NAV["views/student_portal.py<br/>6 Independent Student Sections"]
 
-    SVC -->|"force_mock or missing/placeholder key"| MOCK["mock_bank.py<br/>Subject Match + Tag Rank + Shuffle<br/>or Template Fallback"]
-    SVC -->|"Live Key Present"| LLM_API["OpenAI-Compat Endpoint<br/>(json_object w/ fallback)"]
+    FAC_NAV --> BUILD["views/faculty_builder.py<br/>AI Draft Generator / Manual Quiz Builder"]
+    BUILD --> VAL_IN["schemas.py::QuizRequest & QuizPayload"]
+    VAL_IN -->|AI Path| LLM_OR_MOCK["llm_service.py -> Live LLM or Mock Bank"]
+    LLM_OR_MOCK --> VAL_IN
+    VAL_IN -->|Publish Quiz| DB_SAVE["db.py::save_quiz()<br/>(quizzes + questions + generation_logs)"]
+    DB_SAVE --> CODE["Deterministic Code: db.format_quiz_code(id) -> QF-xxxxx"]
 
-    LLM_API --> EXT["extract_json()<br/>Strip fences & isolate {...}"]
-    EXT --> VAL_OUT["schemas.py<br/>QuizPayload.model_validate()"]
-    VAL_OUT -->|Validation/Syntax Error on Attempt 1| REPAIR["llm_prompts.py<br/>build_repair_prompt() (1 Retry)"]
-    REPAIR --> LLM_API
-    VAL_OUT -->|Fails Retry 2 or Transport Error| FAIL_LLM["QuizGenerationError<br/>(Redacted + Switch to Mock CTA)"]
+    FAC_NAV --> CAT["views/faculty_catalog.py<br/>Overview / Question Bank / My Quizzes / Assignments"]
+    FAC_NAV --> LAB["views/lab.py<br/>Database & Pydantic Validation Lab"]
+    FAC_NAV --> ANALYTICS["views/history.py<br/>Results & Analytics + Hotspots + CSV/MD"]
 
-    MOCK --> RES["GenerationResult<br/>(payload + mode + meta)"]
-    VAL_OUT -->|Valid| RES
-    RES --> DB_SAVE["db.py::save_quiz()<br/>Atomic Transaction (quizzes + questions + generation_logs)"]
-    DB_SAVE --> LAUNCH["views/studio.py<br/>Preview Cards / Schema Inspector / Export JSON / Launch"]
-
-    LAUNCH --> ARENA["views/arena.py<br/>Student Arena (Focus Mode / Exam Sheet)<br/>st.session_state['answers'][quiz_id]"]
-    ARENA -->|"Submit (Confirm if unanswered + token guard)"| DB_ATT["db.py::save_attempt()<br/>calls scoring.evaluate()"]
-    DB_ATT --> SCORING["scoring.py<br/>score, %, tier (Mastery/Proficient/Needs Revision)"]
-    SCORING --> DB_WRITE["Atomic SQLite Write<br/>(attempts + attempt_answers w/ NULL unanswered)"]
-    DB_WRITE --> HIST["views/history.py & views/lab.py<br/>KPIs, Attempt Review, Schema & Validation Lab"]
+    STU_NAV --> DISC["Discover Quizzes / Join Code (QF-xxxxx)"]
+    CODE --> DISC
+    DISC --> INSTR["Assessment Instructions (Zero Answer Leaks)"]
+    INSTR --> RUNNER["views/arena.py<br/>Focus Mode / Exam Sheet<br/>st.session_state['student_answers'][student][quiz_id]"]
+    RUNNER -->|Confirm unanswered + double-submit token| SCORE["db.py::save_attempt() -> scoring.py::evaluate()"]
+    SCORE --> DB[(SQLite: quiz_app.db)]
+    DB --> STU_RES["Student Results / Private Attempt History / My Progress"]
+    DB --> ANALYTICS
 ```
 
 ---
 
 ## 5. Five-Table SQLite Database Schema (`quiz_app.db`)
 
-Every SQLite connection in `db.get_conn()` sets `sqlite3.Row`, executes `PRAGMA foreign_keys = ON;`, wraps writes in explicit commit/rollback transactions, and closes cleanly. Foreign-key indexes exist on `questions(quiz_id)`, `attempts(quiz_id)`, and `attempt_answers(attempt_id)`.
+Every SQLite connection in `db.get_conn()` sets `sqlite3.Row`, runs `PRAGMA foreign_keys = ON;`, commits or rolls back transactions atomically, and closes cleanly. Foreign-key indexes exist on `questions(quiz_id)`, `attempts(quiz_id)`, and `attempt_answers(attempt_id)`. Optional quiz descriptions (for example authored in the Manual Builder) are stored cleanly inside `generation_logs.raw_json` so mandatory DDL and `CHECK` constraints remain unaltered.
 
 ```mermaid
 erDiagram
@@ -147,11 +151,11 @@ erDiagram
 
 ---
 
-## 6. Design System ("Obsidian Academic") & UI Architecture
+## 6. Design System ("Obsidian Academic") & State Isolation
 
-1. **Theme Configuration (`.streamlit/config.toml`):** Dark base (`#0B0F19` canvas, `#111827` cards, `#0E1322` sidebar, `#6366F1` primary indigo, `#E5E7EB` foreground) and Google Fonts (`Plus Jakarta Sans` + `JetBrains Mono`) via native Streamlit theming (`>=1.50`).
-2. **Additive CSS (`styles.py`):** 111 lines targeting only DOM-verified `data-testid` hooks in Streamlit `1.68.0` (radial top indigo glow, `stVerticalBlock` bordered bento cards, gradient primary CTA buttons, outlined secondary/download buttons, vertical `stRadioOption` cards, keyboard focus rings, `prefers-reduced-motion`).
-3. **Navigation & State Discipline:** Single left sidebar navigation (`WORKSPACE_ITEMS` in `app.py`) using `st.session_state["workspace"]` callbacks (no duplicate top nav bar, no `st.tabs` for workspaces). Student answers live in `st.session_state["answers"][quiz_id][question_id]` so Focus Mode pagination, Exam Sheet switching, and cross-workspace navigation preserve answers without leaking across quiz IDs.
+1. **Theme & Additive CSS:** `.streamlit/config.toml` sets the Obsidian Academic dark colors (`#0B0F19`, `#111827`, `#0E1322`, `#6366F1`, `#E5E7EB`) and Google Fonts (`Plus Jakarta Sans` + `JetBrains Mono`). `styles.py` adds 125 lines of CSS verified against Streamlit `1.68.0` DOM hooks plus HTML-escaped portal cards, bento KPI cards, status pills, SVG score ring, and option cards.
+2. **Independent Portals & Callbacks:** Faculty (`faculty_portal.py`) and Student (`student_portal.py`) maintain completely isolated sidebar navigations, headers, and footers (`Dr. Ananya Rao` vs selectable demo learners). Navigation mutates `st.session_state["active_workspace"]` only via `on_click` callbacks.
+3. **Per-Student, Per-Quiz Answer Isolation:** `views/arena.py` persists learner selections in `st.session_state["student_answers"][student_name][quiz_id][question_id]`. Switching Focus Mode vs Exam Sheet, navigating questions, switching students, or switching quizzes preserves active work without leaking selections across students or quiz IDs.
 
 ---
 
@@ -160,18 +164,18 @@ erDiagram
 | Failure Scenario | Detection Layer | User-Facing Feedback | Backend / Safety Behavior |
 | :--- | :--- | :--- | :--- |
 | Blank, symbol-only, oversized, or control-char Subject/Topic | `schemas.py::QuizRequest` | Inline `"Invalid Quiz Parameters"` error (`friendly_errors()`) | Rejected before LLM/Mock invocation or SQLite write |
-| Missing or placeholder `LLM_API_KEY` | `config.has_live_llm()` | Live toggle disabled cleanly; persistent `MOCK MODE (Demo-Safe)` pill & `.env` setup hint | Routes deterministically to `mock_bank.generate_mock_quiz` |
-| API 401 Auth / Timeout / Rate Limit / Connection Error | `llm_service._map_api_exception()` | Clean error alert + `"Switch to Mock Mode and retry"` button | `config.redact_secret()` strips tokens (`sk-`, `AIza`, `gsk_`, Bearer) from detail |
-| Endpoint rejects `response_format={"type":"json_object"}` | `llm_service._request_completion()` | Transparent to faculty on retry | Automatically retries completion call once without `response_format` |
-| Malformed JSON, code fences, wrong count, or Pydantic failure | `extract_json()` + `QuizPayload` | Transparently repaired if fixed on retry 2; else clean `QuizGenerationError` + Mock switch button | Runs at most 1 corrective repair call via `build_repair_prompt()` |
-| Mid-transaction SQLite error | `db.get_conn()` context manager | Friendly `"Database Persistence Failed"` / `"Submission Error"` alert | Full SQLite rollback leaves 0 partial quiz/question/attempt rows |
-| Unknown table preview request | `db.get_table_preview()` | Raises `ValueError` caught by Workspace 4 alert | Strictly rejects any table outside `_ALLOWED_TABLE_SET` |
-| Empty SQLite database or empty filter | `views/arena.py`, `views/history.py` | Designed onboarding callouts with working `"Go to Generate"` / `"Load sample data"` buttons | Zero crashes or fabricated stats |
+| Manual draft incomplete or invalid item | `views/faculty_builder.py` + `schemas.MCQItem` | Per-field inline validation banner preventing publish | No SQLite insert until all 5–10 items validate cleanly |
+| Missing or placeholder `LLM_API_KEY` | `config.has_live_llm()` | Live toggle disabled cleanly; persistent `MOCK MODE` pill & `.env` setup hint | Routes deterministically to `mock_bank.generate_mock_quiz` |
+| API 401 Auth / Timeout / Rate Limit / Connection Error | `llm_service._map_api_exception()` | Clean redacted alert + `"Switch to Mock Mode and retry"` CTA | `config.redact_secret()` scrubs tokens (`sk-`, `AIza`, `gsk_`, Bearer) |
+| Malformed JSON, code fences, wrong count, or Pydantic failure | `extract_json()` + `QuizPayload` | Transparently repaired if fixed on retry 2; else `QuizGenerationError` | Runs at most 1 repair call via `build_repair_prompt()` |
+| Invalid student join code (`QF-99999` / bad format) | `db.parse_quiz_code()` + `get_quiz_with_questions()` | Clear `"Assessment not found"` inline alert | Zero crashes or leaked records |
+| Unknown table preview request | `db.get_table_preview()` | Raises `ValueError` handled cleanly in Faculty DB Lab | Strictly rejects any table outside `_ALLOWED_TABLE_SET` |
+| Empty SQLite database or zero student attempts | Student Home/Arena/History & Faculty Views | Authentic empty states with clear actionable next steps | Zero fabricated metrics |
 
 ---
 
-## 8. Security & Scope Assumptions
+## 8. Security & Scope Boundaries
 
-- **Single-User Local Assessment Scope:** Designed for single-instructor/classroom demo use without multi-user login; all seeded learners (`Aarav Sharma`, `Meera Nair`, `Rohan Verma`, `Ananya Iyer`, `Kabir Singh`) are fictional.
-- **Untrusted Inputs & Outputs:** Faculty form inputs (`<subject_data>`, `<topic_data>`), student names, and LLM responses are treated as untrusted text: prompt delimiters strip `<`/`>`, Pydantic enforces bounds, SQL uses `?` bindings, and all dynamic UI strings pass through `html.escape()` before single-call `st.markdown(..., unsafe_allow_html=True)`.
-- **Secret Hygiene:** Keys stay strictly in `.env` (gitignored); `.env.example` contains placeholders only; zero `eval`/`exec`/JS injection exists anywhere in application code.
+- **Simulated Profile Switching (No Auth Pretense):** Both `Faculty Portal` (`Dr. Ananya Rao`) and `Student Portal` (`Aarav Sharma`, `Meera Nair`, `Rohan Verma`, `Ananya Iyer`, `Kabir Singh`) are transparently badged `Demonstration Mode — Simulated Profiles`. All learners are fictional.
+- **Role-Appropriate Surface Separation:** Students cannot access AI generator settings, `.env` status controls, Question Bank rationales before answering, peer students' grades, raw SQLite tables, or Pydantic schema tools; those live exclusively in Faculty workspaces.
+- **Untrusted Inputs & Outputs:** Prompt inputs (`<subject_data>`, `<topic_data>`), student names, and LLM responses are sanitized: prompt delimiters strip `<`/`>`, Pydantic enforces bounds, SQL uses parameterized bindings, and dynamic HTML runs through `html.escape()` / `_format_rich_text()`.
