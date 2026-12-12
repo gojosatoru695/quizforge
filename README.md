@@ -1,36 +1,20 @@
-# QuizForge AI — Obsidian Academic Quiz Generator
+# QuizForge AI — Enterprise Academic MCQ Studio
 
-![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
-![Streamlit](https://img.shields.io/badge/Streamlit-1.38%2B-FF4B4B?style=flat-square&logo=streamlit&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-quiz__app.db-003B57?style=flat-square&logo=sqlite&logoColor=white)
-![Pydantic v2](https://img.shields.io/badge/Pydantic-v2-E92063?style=flat-square&logo=pydantic&logoColor=white)
-![OpenAI Compatible](https://img.shields.io/badge/LLM-OpenAI--Compatible-6366F1?style=flat-square)
-![Pytest](https://img.shields.io/badge/Pytest-58%20Passed-10B981?style=flat-square&logo=pytest&logoColor=white)
-
-An enterprise-grade, local-first **AI-Powered Quiz Generator** built for university faculty and undergraduate students using **Python 3.10+**, **Streamlit**, **Pydantic v2**, **SQLite (`quiz_app.db`)**, and the **OpenAI-compatible SDK**. Designed around the custom **Obsidian Academic** dark interface (`Plus Jakarta Sans` + `JetBrains Mono`), it pairs strict schema-validated MCQ synthesis with a dual-mode student assessment runner and full SQLite inspectability.
+An AI-powered quiz generation, assessment delivery, scoring, and SQLite analytics studio designed for university faculty and undergraduate learners. Built with Python, Streamlit (`Obsidian Academic` dark design system), Pydantic v2, OpenAI-compatible LLM integration, and an offline deterministic Mock Engine backed by curated academic question banks.
 
 ---
 
-## Key Features
+## Key Capabilities
 
-- **Obsidian Academic Editorial UI:** Custom dark theme (`#0B0F19` canvas, `#111827` Bento cards, Electric Indigo / Mint Emerald / Amber / Rose semantic accents), interactive radio option cards, SVG score rings, and animated progress bars.
-- **Faculty Generation Studio:** Generate 5–10 conceptual MCQs (`Easy` or `Medium`) for any subject/topic with strict input validation (`QuizRequest`), optional **Faculty Answer Key** reveal toggle, and one-click **Launch This Quiz →** transition into the student arena.
-- **Pydantic v2 Schema Inspector:** Expandable audit drawer showing validation status, inference engine (`LIVE_LLM` / `MOCK_MODE`), latency (`ms`), and exact validated JSON output (`QuizPayload` / `MCQItem`).
-- **Dual-Mode Student Arena:** Switch seamlessly mid-quiz between **Focus Mode (One-by-One)** (with question jump pills, Previous/Next controls, and live progress bar) and **Exam Sheet Mode (All Questions)** with lossless state retention in `st.session_state`.
-- **Deterministic Scoring & Mastery Tiers:** Computes raw score, percentage, correct/incorrect/unanswered counts, mastery tier (`Mastery >= 85%`, `Proficient >= 65%`, `Needs Revision < 65%`), and generates downloadable **Markdown review reports (`.md`)** and **JSON quiz exports (`.json`)**.
-- **History, Analytics & Incorrect-Only Filter:** Persists every quiz and student attempt in SQLite, summarizes KPIs (`Total Attempts`, `Average Score`, `Best Subject`, `Quizzes Created`), and filters question breakdowns to missed/unanswered items via **Incorrect Only**.
-- **Database & Validation Lab:** Built-in read-only SQLite explorer (`quizzes`, `questions`, `attempts`) plus an interactive **Test Pydantic Validation Failure** runner for instant QA verification.
-
----
-
-## Live LLM Mode vs. Mock Mode
-
-The backend ([`llm_service.py`](llm_service.py)) adapts automatically to your environment configuration so evaluators can test every workflow immediately—with or without an API key:
-
-| Mode | Trigger Condition | Behavior |
-| :--- | :--- | :--- |
-| **`LIVE_LLM`** | `LLM_API_KEY` is set in `.env` (and Demo-Safe override is off) | Calls the configured OpenAI-compatible Chat Completions endpoint (`LLM_BASE_URL` + `LLM_MODEL`), strips accidental markdown fences, validates output against `QuizPayload`, and performs one corrective LLM retry on schema/JSON errors. Supports **OpenAI**, **Google Gemini (OpenAI-compat)**, **Groq**, and **OpenRouter**. |
-| **`MOCK_MODE`** | `LLM_API_KEY` is empty/unset **or** the sidebar **Mock Mode (Demo-Safe)** toggle is enabled | Runs 100% offline using [`mock_bank.py`](mock_bank.py): **100 curated MCQs** (`10 Easy` + `10 Medium` each for `Python Basics`, `SQL Fundamentals`, `Data Structures`, `Operating Systems`, and `LLM Fundamentals`) plus an adaptive dynamic fallback generator for any custom subject/topic. Clearly badged `MOCK MODE` in the UI. |
+- **Four Focused Workspaces (`app.py` + `views/`):**
+  1. **Generate (`views/studio.py`):** Create structured 5–10 question `Easy` or `Medium` MCQs via 5 quick-fill presets or any custom topic, inspect Pydantic v2 validation schemas/JSON payloads live, toggle the **Faculty answer key**, export JSON, or launch directly into the Student Arena.
+  2. **Student Arena (`views/arena.py`):** Attempt saved quizzes in **Focus Mode** (one question at a time with jump chips & progress bar) or **Exam Sheet** mode without losing answers on navigation or mode switching. Includes unanswered confirmation, double-submit token guard, SVG score ring, mastery tiering (`Mastery >= 85%`, `Proficient >= 65%`, `Needs Revision < 65%`), `Incorrect only` filter, and downloadable Markdown reports.
+  3. **History & Review (`views/history.py`):** Track cohort KPIs (`Total Attempts`, `Average Score %`, `Best Subject`, `Quizzes Created`), filter the `Attempts Ledger` by subject or student, inspect question-level rationales, and export attempt Markdown reports.
+  4. **Database & Validation Lab (`views/lab.py`):** Audit live SQLite table row counts, foreign-key/CHECK schemas, ER relationships, allowlisted table previews, 6 adversarial Pydantic failure scenarios, and the raw LLM `extract_json` Parser Lab.
+- **Resilient Live LLM + Demo-Safe Mock Mode (`llm_service.py`, `mock_bank.py`):**
+  - **Live LLM Mode:** Connects to any OpenAI-compatible API (`OpenAI`, `Gemini OpenAI-compat`, `Groq`, `OpenRouter`) configured in `.env`, strips accidental Markdown fences, falls back gracefully if `response_format` is unsupported, and executes 1 automatic schema-repair retry on invalid output.
+  - **Mock Mode (Default when no API key is configured):** Uses `120` curated academic MCQs (`12 Easy` + `12 Medium` each across **Python Basics**, **SQL Fundamentals**, **Data Structures**, **Operating Systems**, and **LLM Fundamentals**) with stemmed topic-relevance ranking and seeded option shuffling, plus `20` topic-parameterized fallback templates for arbitrary subjects.
+- **Normalized 5-Table SQLite Database (`db.py`):** Enforces `PRAGMA foreign_keys = ON` on every connection across `quizzes`, `questions`, `attempts`, `attempt_answers`, and `generation_logs` with atomic transactions, cascading deletes, and 3 foreign-key indexes.
 
 ---
 
@@ -38,109 +22,82 @@ The backend ([`llm_service.py`](llm_service.py)) adapts automatically to your en
 
 ```text
 ai-quiz-generator/
-├── app.py                   # 4-workspace Streamlit application & session state machine
-├── styles.py                # Obsidian Academic CSS theme, Google Fonts & sanitized HTML builders
-├── schemas.py               # Pydantic v2 contracts (QuizRequest, MCQItem, QuizPayload) & grader
-├── db.py                    # SQLite persistence layer (PRAGMA foreign_keys = ON) & DB explorer
-├── llm_service.py           # OpenAI-compatible client, SYSTEM_PROMPT, JSON sanitizer & retry
-├── mock_bank.py             # 100 curated university MCQs (5 subjects x 2 tiers x 10) + fallback
-├── seed_db.py               # Idempotent SQLite initializer & sample quiz/attempt seeder
-├── requirements.txt         # Runtime and pytest dependencies
-├── .env.example             # Environment variable template (LLM_API_KEY, LLM_BASE_URL, LLM_MODEL)
-├── .gitignore               # Ignores .env, venv/, .venv/, __pycache__/, *.pyc, .pytest_cache/, *.db
-├── ARCHITECTURE.md          # Detailed system architecture, data flows & security rules
-├── PROMPT_HISTORY.md        # Log of the 5 structured engineering prompts & outcomes
-├── PROJECT_REPORT.md        # Academic submission report covering all 9 required sections
-├── screenshots/
-│   └── .gitkeep             # Directory reserved for evaluator UI screenshots
-└── tests/
-    └── test_suite.py        # Pytest suite (58 unit, persistence, mock/LLM & AppTest UI checks)
+├── .streamlit/config.toml        # Obsidian Academic theme + Google Fonts
+├── .env.example                  # Secret-free provider configuration template
+├── .gitignore                    # Excludes .env, .venv/, __pycache__/, quiz_app.db
+├── requirements.txt              # streamlit>=1.50.0, pydantic>=2.7.0, dotenv, openai, pytest
+├── app.py                        # Main Streamlit shell & single left-sidebar navigation
+├── config.py                     # Env settings, dynamic QUIZ_DB_PATH, key redaction
+├── schemas.py                    # Pydantic v2 contracts (QuizRequest, QuizPayload, MCQItem)
+├── llm_prompts.py                # Delimited lecturer system prompt & repair prompt builders
+├── llm_service.py                # OpenAI-compat client, extract_json, repair, Mock routing
+├── mock_bank.py                  # Subject alias/fuzzy lookup, tag ranking, seeded option shuffle
+├── scoring.py                    # Deterministic evaluation, mastery tiers, Markdown reports
+├── db.py                         # 5-table SQLite schema, parameterized CRUD, allowlisted preview
+├── seed_db.py                    # Idempotent seeder (10 quizzes, 60 questions, 10 attempts)
+├── styles.py                     # Additive DOM-verified CSS & escaped HTML helpers
+├── data/mock_bank/               # 5 curated academic JSON banks (120 MCQs total)
+├── views/                        # studio.py, arena.py, history.py, lab.py
+├── tests/                        # 9 pytest modules (98 tests total)
+├── docs/                         # REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
+├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
+├── prompt_log/                   # Verbatim saved prompts (01–06, 08–12)
+└── screenshots/                  # CAPTURE_GUIDE.md & target directory for submission PNGs
 ```
 
 ---
 
-## Local Setup & Execution
+## Setup & Execution (Windows PowerShell)
 
-### 1. Clone and Enter Project Directory
-```bash
-git clone <your-repository-url>
-cd ai-quiz-generator
-```
+> Use separate statements or `;` in PowerShell (do not chain with `&&`).
 
-### 2. Create & Activate Virtual Environment
-
-**Windows (PowerShell):**
+### 1. Create Virtual Environment & Install Dependencies
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-```
-
-**Linux / macOS:**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-### 3. Install Dependencies
-```bash
 pip install -r requirements.txt
 ```
+*(macOS/Linux alternative: `python3 -m venv .venv`, `source .venv/bin/activate`, `pip install -r requirements.txt`.)*
 
-### 4. Configure Environment Variables (Optional for Mock Mode)
+### 2. Environment Configuration (Optional Live LLM)
 Copy `.env.example` to `.env`:
-
-**Windows (PowerShell):**
 ```powershell
 Copy-Item .env.example .env
 ```
+- **Mock Mode (Zero API Key Required):** Leave `LLM_API_KEY=` blank. QuizForge AI labels itself clearly as **MOCK MODE (Demo-Safe)** and uses curated banks + templates offline.
+- **Live LLM Mode:** Set `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL` in `.env` (examples for OpenAI, Google Gemini OpenAI-compat, Groq, and OpenRouter are commented in `.env.example`), then restart the app and enable **Live LLM Mode** under sidebar **Demo & engine controls**. Never commit `.env`.
 
-**Linux / macOS:**
-```bash
-cp .env.example .env
+### 3. Seed Sample Database (`quiz_app.db`)
+```powershell
+.\.venv\Scripts\python.exe seed_db.py
 ```
+This idempotently populates `10` quizzes (5 subjects × Easy/Medium), `60` questions, `10` fictional student attempts, `60` answer rows, and `10` generation logs. Re-seeding clean data is available via `seed_db.py --reset` or the sidebar **Seed Sample Data** button.
 
-Leave `LLM_API_KEY=` empty to run in **Mock Mode**, or populate `.env` for **Live LLM Mode** using any OpenAI-compatible provider:
-```env
-LLM_API_KEY=your_api_key_here
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_MODEL=gpt-4o-mini
+### 4. Launch the Application
+```powershell
+.\.venv\Scripts\streamlit.exe run app.py
 ```
-*(Preset base URLs for Google Gemini OpenAI-compat, Groq, and OpenRouter are documented inside `.env.example`.)*
+Open `http://localhost:8501` in your browser.
 
-### 5. Initialize & Seed Sample Data
-```bash
-python seed_db.py
+### 5. Run the Automated Test Suite
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v
 ```
-Expected initial output: `10` deterministic sample quizzes across all 5 subjects (`Easy` and `Medium`), `60` curated questions, and `10` sample student attempts using fictional learner names (`Aarav Sharma`, `Meera Nair`, `Rohan Verma`, `Ananya Iyer`, and `Kabir Singh`) spanning high scores, medium scores, below-50% scores, and unanswered questions. Re-running `python seed_db.py` is idempotent (`python seed_db.py --reset` explicitly drops and recreates tables only when requested).
-
-### 6. Launch the Streamlit Application
-```bash
-streamlit run app.py
-```
-
-### 7. Run Automated Test Suite
-```bash
-pytest -v
-```
+Current baseline: **98 passed** across unit, database, mocking/repair, scoring, UI `AppTest` smoke, and end-to-end tests (`QUIZ_DB_PATH` isolated per test).
 
 ---
 
-## Database Schema Summary (`quiz_app.db`)
+## Screenshots & Visual Evidence
 
-SQLite enforces `PRAGMA foreign_keys = ON` across three normalized tables:
+Submission screenshots belong in `screenshots/` under the exact names below. Because automated browser capture hit host user takeover (`[BROWSER_USER_TAKEOVER]`), follow the exact step-by-step instructions in [CAPTURE_GUIDE.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/CAPTURE_GUIDE.md) to save all 10 PNGs locally:
 
-1. **`quizzes`**: `quiz_id` (PK), `subject`, `topic`, `difficulty` (`'Easy' | 'Medium'`), `created_at`
-2. **`questions`**: `question_id` (PK), `quiz_id` (FK → `quizzes.quiz_id` `ON DELETE CASCADE`), `question_text`, `option_a`, `option_b`, `option_c`, `option_d`, `correct_option` (`'A' | 'B' | 'C' | 'D'`), `explanation`
-3. **`attempts`**: `attempt_id` (PK), `quiz_id` (FK → `quizzes.quiz_id` `ON DELETE CASCADE`), `student_name`, `score`, `total_questions`, `percentage`, `answers_json`, `attempted_at`
-
----
-
-## Screenshots (`screenshots/`)
-
-Capture and store the following 5 visual verification screenshots inside `screenshots/`:
-
-1. `screenshots/01_studio_generation_inspector.png` — **Workspace 1 (Generate Quiz Studio):** Generated quiz preview, Mode/Pydantic status pills, Faculty Answer Key toggle, and expanded Pydantic JSON Schema Inspector.
-2. `screenshots/02_arena_focus_and_sheet_mode.png` — **Workspace 2 (Take Quiz Arena):** Interactive Focus Mode / Exam Sheet Mode runner showing styled radio option cards, question jump matrix, and live progress bar.
-3. `screenshots/03_results_mastery_dashboard.png` — **Workspace 2 (Results Dashboard):** SVG accuracy ring, Mastery Tier badge, Correct/Incorrect/Unanswered KPI cards, and `.md` report download action.
-4. `screenshots/04_history_incorrect_filter.png` — **Workspace 3 (History & Review):** Top Analytics KPI Bento row, past attempt cards, and question-by-question breakdown with the **Incorrect Only** filter active.
-5. `screenshots/05_db_explorer_validation_lab.png` — **Workspace 4 (DB & Validation Lab):** Live SQLite table preview (`quizzes`, `questions`, `attempts`) and caught `ValidationError` output from **Test Pydantic Validation Failure**.
+- `screenshots/01_app_running.png` — Generate workspace with expanded sidebar
+- `screenshots/02_database_tables_created.png` — Database & Validation Lab schema & counts
+- `screenshots/03_quiz_generated.png` — Generated assessment metadata pills & MCQ cards
+- `screenshots/04_structured_question_valid.png` — Faculty answer key + Pydantic Schema Inspector
+- `screenshots/05_take_quiz_focus_mode.png` — Student Arena Focus Mode progress & selection
+- `screenshots/06_quiz_submitted_score.png` — Assessment Results dashboard & Score Ring
+- `screenshots/07_review_incorrect_only.png` — Results filtered to `Incorrect only`
+- `screenshots/08_history_review.png` — History & Review KPIs, ledger & loaded attempt review
+- `screenshots/09a_input_validation_error.png` — Inline `QuizRequest` validation error on blank input
+- `screenshots/09b_pydantic_failure_lab.png` — Validation Lab schema rejection table

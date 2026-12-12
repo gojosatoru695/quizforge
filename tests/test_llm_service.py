@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 from types import SimpleNamespace
 
 import httpx2
-from openai import AuthenticationError, BadRequestError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AuthenticationError,
+    BadRequestError,
+    RateLimitError,
+)
 import pytest
 
 from llm_service import QuizGenerationError, generate_quiz
@@ -128,7 +135,10 @@ def test_missing_key_runs_labelled_mock_mode() -> None:
     assert res.model_used == "mock-bank-v2"
 
 
-def test_api_key_never_leaks_in_error_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_api_key_never_leaks_in_error_messages(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     fake_secret = "sk-" + "supersecretunittestkey987654321"
     monkeypatch.setenv("LLM_API_KEY", fake_secret)
     req = QuizRequest(subject="Python Basics", topic="Loops", difficulty="Easy", num_questions=5)
@@ -139,8 +149,42 @@ def test_api_key_never_leaks_in_error_messages(monkeypatch: pytest.MonkeyPatch) 
     )
     client = _FakeOpenAIClient([auth_err])
 
-    with pytest.raises(QuizGenerationError) as exc_info:
-        generate_quiz(req, client=client)
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(QuizGenerationError) as exc_info:
+            generate_quiz(req, client=client)
+    assert "authentication failed" in exc_info.value.user_message.lower()
     assert fake_secret not in exc_info.value.user_message
     assert fake_secret not in exc_info.value.detail
+    assert fake_secret not in caplog.text
     assert "[REDACTED]" in exc_info.value.detail
+
+
+def test_timeout_rate_limit_and_network_errors_are_friendly_and_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake_secret = "sk-" + "networkratelimitkey123456789"
+    monkeypatch.setenv("LLM_API_KEY", fake_secret)
+    req = QuizRequest(subject="Python Basics", topic="Loops", difficulty="Easy", num_questions=5)
+    http_req = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
+
+    cases = [
+        (APITimeoutError(request=http_req), "timed out"),
+        (
+            RateLimitError(
+                message=f"Rate limit hit using key {fake_secret}",
+                response=_http_response(429, "rate limit"),
+                body=None,
+            ),
+            "rate limit",
+        ),
+        (APIConnectionError(message=f"Network down for Bearer {fake_secret}", request=http_req), "reach"),
+    ]
+    with caplog.at_level(logging.DEBUG):
+        for err, expected_substr in cases:
+            with pytest.raises(QuizGenerationError) as exc_info:
+                generate_quiz(req, client=_FakeOpenAIClient([err]))
+            assert expected_substr in exc_info.value.user_message.lower()
+            assert fake_secret not in exc_info.value.user_message
+            assert fake_secret not in exc_info.value.detail
+            assert fake_secret not in caplog.text

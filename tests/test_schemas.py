@@ -92,3 +92,43 @@ def test_friendly_errors_returns_readable_messages() -> None:
     assert len(msgs) == 2
     assert any(msg.startswith("Subject:") for msg in msgs)
     assert any(msg.startswith("Topic:") for msg in msgs)
+
+
+def test_field_length_bounds_and_non_int_num_questions_fail() -> None:
+    with pytest.raises(ValidationError):
+        QuizRequest(subject="S" * 61, topic="Valid Topic", difficulty="Easy", num_questions=5)
+    with pytest.raises(ValidationError):
+        QuizRequest(subject="Python Basics", topic="T" * 101, difficulty="Easy", num_questions=5)
+    for bad_num in (4, 11, True, "5"):
+        with pytest.raises(ValidationError):
+            QuizRequest(subject="Python Basics", topic="Loops", difficulty="Easy", num_questions=bad_num)  # type: ignore[arg-type]
+
+    short_q = _sample_mcq(1)
+    short_q["question_text"] = "Too short"
+    with pytest.raises(ValidationError):
+        MCQItem.model_validate(short_q)
+
+    long_q = _sample_mcq(1)
+    long_q["question_text"] = "Q" * 401
+    with pytest.raises(ValidationError):
+        MCQItem.model_validate(long_q)
+
+    empty_opt = _sample_mcq(1)
+    empty_opt["option_a"] = "   "
+    with pytest.raises(ValidationError):
+        MCQItem.model_validate(empty_opt)
+
+    long_opt = _sample_mcq(1)
+    long_opt["option_d"] = "D" * 201
+    with pytest.raises(ValidationError):
+        MCQItem.model_validate(long_opt)
+
+    short_exp = _sample_mcq(1)
+    short_exp["explanation"] = "Too short exp"
+    with pytest.raises(ValidationError):
+        MCQItem.model_validate(short_exp)
+
+    long_exp = _sample_mcq(1)
+    long_exp["explanation"] = "E" * 501
+    with pytest.raises(ValidationError):
+        MCQItem.model_validate(long_exp)

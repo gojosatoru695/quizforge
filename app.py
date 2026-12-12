@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import sqlite3
 from typing import Any
 
@@ -117,7 +118,7 @@ def _render_sidebar() -> None:
         use_mock = True if not has_key else bool(st.session_state.get("use_mock_mode", False))
         if has_key and not use_mock:
             pill = render_status_pill("LIVE LLM", kind="live")
-            note = f"Active: {config.get_llm_model()} via configured `.env` endpoint."
+            note = f"Active: {html.escape(config.get_llm_model())} via configured `.env` endpoint."
         elif has_key:
             pill = render_status_pill("MOCK MODE", kind="mock")
             note = "Demo override active — Live LLM key configured in `.env`."
