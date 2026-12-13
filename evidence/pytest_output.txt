@@ -163,4 +163,4 @@ tests/test_student_arena_e2e.py::test_student_portal_empty_state_actions PASSED 
 tests/test_student_arena_e2e.py::test_student_portal_full_assessment_flow_and_isolation PASSED [ 99%]
 tests/test_student_arena_e2e.py::test_student_double_submit_guard_and_db_error_safety PASSED [100%]
 
-======================= 157 passed in 108.97s (0:01:48) =======================
+======================= 157 passed in 166.79s (0:02:46) =======================

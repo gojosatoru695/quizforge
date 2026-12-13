@@ -156,10 +156,8 @@ def get_env_file_path() -> Path:
 
 
 def get_llm_api_key() -> str:
-    """Read active LLM API key at call time without printing or caching leaks."""
-    if "LLM_API_KEY" in os.environ:
-        return os.environ["LLM_API_KEY"].strip()
-    return LLM_API_KEY
+    """Read active LLM API key from environment without caching stale `.env` values."""
+    return os.getenv("LLM_API_KEY", "").strip()
 
 
 def get_llm_base_url() -> str:
@@ -318,10 +316,8 @@ def redact_secret(text: str, api_key: str | None = None) -> str:
 
 
 def get_embedding_api_key() -> str:
-    """Read dedicated embedding API key at call time (strictly separate from LLM_API_KEY)."""
-    if "EMBEDDING_API_KEY" in os.environ:
-        return os.environ["EMBEDDING_API_KEY"].strip()
-    return EMBEDDING_API_KEY
+    """Read dedicated embedding API key from environment (strictly separate from LLM_API_KEY)."""
+    return os.getenv("EMBEDDING_API_KEY", "").strip()
 
 
 def get_embedding_base_url() -> str:

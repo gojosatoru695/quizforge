@@ -38,9 +38,9 @@ _APP_PATH = str(PROJECT_ROOT / "app.py")
 def isolated_receipts_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     db_file = tmp_path / "receipts_test.db"
     monkeypatch.setenv("QUIZ_DB_PATH", str(db_file))
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-    monkeypatch.delenv("AUDITOR_API_KEY", raising=False)
-    monkeypatch.delenv("EMBEDDING_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "")
+    monkeypatch.setenv("AUDITOR_API_KEY", "")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "")
     monkeypatch.setenv("AUDIT_PASS_THRESHOLD", "75.0")
     monkeypatch.setenv("AUDIT_REVISE_THRESHOLD", "50.0")
     return db_file

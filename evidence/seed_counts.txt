@@ -1,19 +1,20 @@
-# Seed Row Counts (quiz_app.db)
+# Seed Row Counts (quiz_app.db — Verified Seeder Snapshot)
 
 quizzes: 10
 questions: 60
-attempts: 10
-attempt_answers: 60
+attempts: 35
+attempt_answers: 207
 generation_logs: 10
+question_misconceptions: 180
 
 # Dashboard Stats
-total_attempts: 10
-avg_percentage: 67.7
-best_subject: Python Basics (85.7%)
+total_attempts: 35
+avg_percentage: 61.3
+best_subject: Python Basics (72.2%)
 quizzes_created: 10
 total_questions: 60
 
-# Seeded Attempts Breakdown
+# Seeded Attempts Sample (Showing 10 of 35 total cohort attempts)
 attempt #1: Aarav Sharma | Python Basics (Easy) | 5/5 (100.0%, unanswered=0, tier=Mastery)
 attempt #2: Meera Nair | Python Basics (Medium) | 5/7 (71.4%, unanswered=0, tier=Proficient)
 attempt #3: Rohan Verma | SQL Fundamentals (Easy) | 2/5 (40.0%, unanswered=0, tier=Needs Revision)

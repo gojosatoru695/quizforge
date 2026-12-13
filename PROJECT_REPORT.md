@@ -53,7 +53,7 @@ Full module maps, sequence diagrams, error-handling tables, and privacy/security
 
 ---
 
-## 4. Database Design
+## 4. Database or Knowledge-Base Design
 
 `db.py` manages `quiz_app.db` (or temp `QUIZ_DB_PATH` during tests) with `PRAGMA foreign_keys = ON;` on every connection.
 
@@ -94,13 +94,31 @@ Submission PNG screenshots belong in `screenshots/`. Live automated Chromium scr
 
 ## 6. Prompts Used
 
-Engineering prompts across requirements analysis, Pydantic/LLM/Mock design, SQLite/scoring/seeding, Obsidian Academic UI & repair, workspace engineering, and QA evidence are archived verbatim in `prompt_log/` (`01`–`06`, `08`–`13`) and indexed in [PROMPT_HISTORY.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/PROMPT_HISTORY.md).
+All engineering prompts follow the 5-stage rubric in [PROMPT_HISTORY.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/PROMPT_HISTORY.md) and are stored verbatim under `prompt_log/`:
+
+1. **Prompt 1 — Requirement Analysis & Role Definition (`01_requirement_analysis.md`):** Established the Principal AI Engineer & UI/UX Architect persona, locked Python `3.10+`/Streamlit/SQLite/Pydantic v2 stack rules, `.gitignore` secret protection, `.env.example`, and traced requirements into `ARCHITECTURE.md`.
+2. **Prompt 2 — System Prompt / Workflow / Schema Design (`02_schema_llm_mock.md`):** Crafted the delimited lecturer `SYSTEM_PROMPT` (`<subject_data>` / `<topic_data>`), strict Pydantic v2 MCQ contracts (`QuizRequest`, `QuizPayload`, `MCQItem`), 1-shot repair prompt (`build_repair_prompt()`), and 5-subject Mock Mode engine (`mock_bank.py`).
+3. **Prompt 3 — Database / Knowledge-Base Design (`03_database_scoring_seed.md`):** Designed `quiz_app.db` preserving exact `quizzes` and `questions` columns with `PRAGMA foreign_keys = ON`, normalized attempt diagnostics, pure deterministic scoring (`scoring.py`), and `seed_db.py` cohort data.
+4. **Prompt 4 — Application & Feature Generation (`04`, `05`, `08`–`11`):** Constructed the Obsidian Academic dual-portal UI (`views/`), Course Brain hybrid retrieval + Knowledge Galaxy, Receipts evidence verification + auditor, Hint Ladder, Misconception DNA, Adaptive Compass + Self-Healing Bank, and OpenAI-compatible Live LLM integration (including local Ollama).
+5. **Prompt 5 — Testing, Debugging & Improvement (`06`, `12`, `13`):** Built `18` automated `pytest` + `AppTest` modules (`157` passing cases), hardened hidden-widget session isolation, resolved callback timing bugs, and reconciled documentation & submission artifacts.
 
 ---
 
 ## 7. Testing Performed
 
-### 7.1 Automated `pytest` + `AppTest` Suite (`157 passed` across `18` Modules)
+### 7.1 Sample Test Data Matrix (All 5 Core Subjects × Easy & Medium)
+
+Verified deterministically across curated bank seeding ([seed_db.py](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/seed_db.py)), [test_mock_engine.py](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/tests/test_mock_engine.py) (`120` MCQs audited), and live Ollama (`llama3.2:latest`) end-to-end validation:
+
+| Subject | Easy Difficulty | Medium Difficulty | Question Bank Size |
+| :--- | :--- | :--- | :--- |
+| **Python Basics** | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 24 curated MCQs |
+| **SQL Fundamentals** | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 24 curated MCQs |
+| **Data Structures** | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 24 curated MCQs |
+| **Operating Systems** | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 24 curated MCQs |
+| **LLM Fundamentals** | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 5–10 MCQs validated (`test_mock_engine.py`, Seeded) | 24 curated MCQs |
+
+### 7.2 Automated `pytest` + `AppTest` Suite (`157 passed` across `18` Modules)
 
 Full run log saved in [pytest_output.txt](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/evidence/pytest_output.txt):
 

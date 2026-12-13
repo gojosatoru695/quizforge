@@ -1,5 +1,41 @@
 # SQLite Schema Dump (quiz_app.db)
 
+-- TABLE: adaptive_session_items
+CREATE TABLE adaptive_session_items (
+    item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES adaptive_sessions(session_id) ON DELETE CASCADE,
+    step_number INTEGER NOT NULL CHECK(step_number >= 1),
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    concept TEXT NOT NULL,
+    selection_reason TEXT NOT NULL,
+    selected_option TEXT NULL CHECK(selected_option IN ('A','B','C','D')),
+    is_correct INTEGER NULL CHECK(is_correct IN (0,1)),
+    confidence TEXT NULL CHECK(confidence IN ('guess','sure','certain')),
+    hint_level INTEGER NOT NULL DEFAULT 0 CHECK(hint_level BETWEEN 0 AND 3),
+    awarded_credit REAL NOT NULL DEFAULT 0.0 CHECK(awarded_credit >= 0.0 AND awarded_credit <= 1.0),
+    time_seconds REAL NOT NULL DEFAULT 0.0 CHECK(time_seconds >= 0.0),
+    theta_before REAL NOT NULL,
+    theta_after REAL NOT NULL,
+    answered_at TIMESTAMP NULL,
+    UNIQUE(session_id, question_id)
+);
+
+-- TABLE: adaptive_sessions
+CREATE TABLE adaptive_sessions (
+    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    concepts_json TEXT NOT NULL DEFAULT '[]',
+    target_length INTEGER NOT NULL CHECK(target_length >= 1),
+    hints_enabled INTEGER NOT NULL DEFAULT 1 CHECK(hints_enabled IN (0,1)),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','ended_early')),
+    answered_count INTEGER NOT NULL DEFAULT 0 CHECK(answered_count >= 0),
+    raw_correct_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_correct_count >= 0),
+    hint_adjusted_sum REAL NOT NULL DEFAULT 0.0 CHECK(hint_adjusted_sum >= 0.0),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP NULL
+);
+
 -- TABLE: attempt_answers
 CREATE TABLE attempt_answers (
     attempt_id INTEGER NOT NULL REFERENCES attempts(attempt_id) ON DELETE CASCADE,
@@ -7,6 +43,33 @@ CREATE TABLE attempt_answers (
     selected_option TEXT NULL CHECK(selected_option IN ('A','B','C','D')),
     is_correct INTEGER NOT NULL CHECK(is_correct IN (0,1)),
     PRIMARY KEY(attempt_id, question_id)
+);
+
+-- TABLE: attempt_origin
+CREATE TABLE attempt_origin (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(attempt_id) ON DELETE CASCADE,
+    origin TEXT NOT NULL DEFAULT 'live_demo' CHECK(origin IN ('live_demo','seeded_demo')),
+    seed_profile TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: attempt_question_diagnostics
+CREATE TABLE attempt_question_diagnostics (
+    diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    attempt_id INTEGER NOT NULL REFERENCES attempts(attempt_id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    confidence TEXT NULL CHECK(confidence IN ('guess','sure','certain')),
+    time_seconds REAL NOT NULL DEFAULT 0.0 CHECK(time_seconds >= 0.0),
+    hint_level INTEGER NOT NULL DEFAULT 0 CHECK(hint_level BETWEEN 0 AND 3),
+    awarded_credit REAL NOT NULL CHECK(awarded_credit >= 0.0 AND awarded_credit <= 1.0),
+    credit_preset TEXT NOT NULL DEFAULT 'standard',
+    evidence_chunk_id INTEGER NULL REFERENCES source_chunks(chunk_id) ON DELETE SET NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    evidence_locator TEXT NOT NULL DEFAULT '',
+    error_class TEXT NULL,
+    misconception_id INTEGER NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(attempt_id, question_id)
 );
 
 -- TABLE: attempts
@@ -21,6 +84,29 @@ CREATE TABLE attempts (
     attempted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- TABLE: chunk_embeddings
+CREATE TABLE chunk_embeddings (
+    chunk_id INTEGER PRIMARY KEY REFERENCES source_chunks(chunk_id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    dimensions INTEGER NOT NULL CHECK(dimensions > 0),
+    vector_blob BLOB NOT NULL,
+    vector_kind TEXT NOT NULL CHECK(vector_kind IN ('dense_neural','hashed_tfidf')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: galaxy_coverage_events
+CREATE TABLE galaxy_coverage_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    source_document_id INTEGER NULL REFERENCES source_documents(document_id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'faculty',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- TABLE: generation_logs
 CREATE TABLE generation_logs (
     log_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31,6 +117,145 @@ CREATE TABLE generation_logs (
     latency_ms INTEGER,
     raw_json TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: question_audits
+CREATE TABLE question_audits (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    audit_mode TEXT NOT NULL CHECK(audit_mode IN ('AI_AUDITED','RULE-BASED')),
+    auditor_model TEXT NOT NULL,
+    quality_score REAL NOT NULL CHECK(quality_score >= 0.0 AND quality_score <= 100.0),
+    verdict TEXT NOT NULL CHECK(verdict IN ('pass','revise','reject')),
+    dimensions_json TEXT NOT NULL,
+    deterministic_blockers_json TEXT NOT NULL DEFAULT '[]',
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    suggested_repair TEXT NOT NULL DEFAULT '',
+    pass_threshold REAL NOT NULL DEFAULT 75.0,
+    revise_threshold REAL NOT NULL DEFAULT 50.0,
+    repair_round INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: question_evidence
+CREATE TABLE question_evidence (
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    chunk_id INTEGER NOT NULL REFERENCES source_chunks(chunk_id) ON DELETE RESTRICT,
+    evidence_quote TEXT NOT NULL,
+    verification_method TEXT NOT NULL CHECK(verification_method IN ('exact_substring','fuzzy_token','fts_overlap','llm_verified','faculty_linked')),
+    support_explanation TEXT NOT NULL DEFAULT '',
+    provider_citations_json TEXT NOT NULL DEFAULT '[]',
+    source_locator TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (question_id, chunk_id)
+);
+
+-- TABLE: question_intelligence
+CREATE TABLE question_intelligence (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(question_id) ON DELETE CASCADE,
+    concept TEXT NOT NULL,
+    bloom_level TEXT NOT NULL DEFAULT 'Understand' CHECK(bloom_level IN ('Remember','Understand','Apply','Analyze','Evaluate','Create')),
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    provenance TEXT NOT NULL CHECK(provenance IN ('faculty','bank_import','ai_draft','ai_verified')),
+    quality_score REAL NULL CHECK(quality_score IS NULL OR (quality_score >= 0.0 AND quality_score <= 100.0)),
+    review_status TEXT NOT NULL CHECK(review_status IN ('draft','needs_review','approved','rejected')),
+    prompt_version TEXT NOT NULL DEFAULT 'v1',
+    generator_model TEXT NULL,
+    source_reference TEXT NULL,
+    duplicate_flag TEXT NULL,
+    repair_count INTEGER NOT NULL DEFAULT 0 CHECK(repair_count >= 0),
+    style_example_ids_json TEXT NOT NULL DEFAULT '[]',
+    evidence_status TEXT NOT NULL DEFAULT 'evidence_missing' CHECK(evidence_status IN ('evidence_missing','evidence_failed','evidence_verified','faculty_approved')),
+    audit_verdict TEXT NULL CHECK(audit_verdict IS NULL OR audit_verdict IN ('pass','revise','reject')),
+    audit_mode TEXT NULL CHECK(audit_mode IS NULL OR audit_mode IN ('AI_AUDITED','RULE-BASED')),
+    question_style TEXT NOT NULL DEFAULT 'Conceptual',
+    supersedes_question_id INTEGER NULL REFERENCES questions(question_id) ON DELETE SET NULL,
+    is_retired INTEGER NOT NULL DEFAULT 0 CHECK(is_retired IN (0,1)),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: question_item_stats
+CREATE TABLE question_item_stats (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(question_id) ON DELETE CASCADE,
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+    correct_count INTEGER NOT NULL DEFAULT 0 CHECK(correct_count >= 0),
+    empirical_difficulty REAL NULL,
+    distractor_counts_json TEXT NOT NULL DEFAULT '{"A":0,"B":0,"C":0,"D":0,"NULL":0}',
+    dead_distractors_json TEXT NOT NULL DEFAULT '[]',
+    discrimination_estimate REAL NULL,
+    suspected_miskey INTEGER NOT NULL DEFAULT 0 CHECK(suspected_miskey IN (0,1)),
+    difficulty_mismatch INTEGER NOT NULL DEFAULT 0 CHECK(difficulty_mismatch IN (0,1)),
+    health_flags_json TEXT NOT NULL DEFAULT '[]',
+    faculty_resolution TEXT NOT NULL DEFAULT 'open'
+        CHECK(faculty_resolution IN ('open','snoozed','false_positive','revision_pending','resolved')),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: question_misconceptions
+CREATE TABLE question_misconceptions (
+    misconception_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    option_key TEXT NOT NULL CHECK(option_key IN ('A','B','C','D')),
+    misconception_label TEXT NOT NULL DEFAULT 'unclassified',
+    description TEXT NOT NULL DEFAULT '',
+    corrective_explanation TEXT NOT NULL DEFAULT '',
+    supporting_chunk_id INTEGER NULL REFERENCES source_chunks(chunk_id) ON DELETE SET NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
+    source TEXT NOT NULL DEFAULT 'unclassified'
+        CHECK(source IN ('ai_verified','faculty','bank_import','rule_based','unclassified')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(question_id, option_key)
+);
+
+-- TABLE: question_receipt_events
+CREATE TABLE question_receipt_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    quiz_id INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK(event_type IN (
+        'generated',
+        'evidence_checked',
+        'audited',
+        'rewritten',
+        'faculty_edited',
+        'approved',
+        'rejected',
+        'published',
+        'cloned_version'
+    )),
+    actor TEXT NOT NULL DEFAULT 'system',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: question_repair_proposals
+CREATE TABLE question_repair_proposals (
+    proposal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    candidate_question_id INTEGER NULL REFERENCES questions(question_id) ON DELETE SET NULL,
+    proposed_question_text TEXT NOT NULL,
+    proposed_option_a TEXT NOT NULL,
+    proposed_option_b TEXT NOT NULL,
+    proposed_option_c TEXT NOT NULL,
+    proposed_option_d TEXT NOT NULL,
+    proposed_correct_option TEXT NOT NULL CHECK(proposed_correct_option IN ('A','B','C','D')),
+    proposed_explanation TEXT NOT NULL,
+    evidence_chunk_id INTEGER NULL REFERENCES source_chunks(chunk_id) ON DELETE SET NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    audit_score REAL NULL,
+    audit_verdict TEXT NULL,
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    trigger_flags_json TEXT NOT NULL DEFAULT '[]',
+    repair_mode TEXT NOT NULL DEFAULT 'RULE-BASED',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending','approved','rejected','snoozed','false_positive')),
+    reviewer_note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at TIMESTAMP NULL
 );
 
 -- TABLE: questions
@@ -46,6 +271,24 @@ CREATE TABLE questions (
     explanation TEXT NOT NULL
 );
 
+-- TABLE: quiz_settings
+CREATE TABLE quiz_settings (
+    quiz_id INTEGER PRIMARY KEY REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    hints_enabled INTEGER NOT NULL DEFAULT 1 CHECK(hints_enabled IN (0,1)),
+    credit_preset TEXT NOT NULL DEFAULT 'standard' CHECK(credit_preset IN ('standard','gentle','strict')),
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: quiz_workflow
+CREATE TABLE quiz_workflow (
+    quiz_id INTEGER PRIMARY KEY REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK(status IN ('draft','published','bank','archived')),
+    quiz_code TEXT UNIQUE NULL,
+    source_type TEXT NOT NULL CHECK(source_type IN ('ai_generated','ai_grounded','manual','seed','bank_import','adaptive')),
+    published_at TIMESTAMP NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- TABLE: quizzes
 CREATE TABLE quizzes (
     quiz_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,8 +298,83 @@ CREATE TABLE quizzes (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- TABLE: sqlite_sequence
-CREATE TABLE sqlite_sequence(name,seq);
+-- TABLE: source_chunks
+CREATE TABLE source_chunks (
+    chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES source_documents(document_id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL CHECK(chunk_index >= 0),
+    page_number INTEGER NULL CHECK(page_number IS NULL OR page_number >= 1),
+    section_title TEXT NULL,
+    source_locator TEXT NOT NULL,
+    content TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(document_id, chunk_index)
+);
+
+-- TABLE: source_documents
+CREATE TABLE source_documents (
+    document_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    original_filename TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL UNIQUE,
+    subject TEXT NOT NULL DEFAULT 'General',
+    file_type TEXT NOT NULL CHECK(file_type IN ('pdf','docx','pptx','txt','md','csv','json','xlsx')),
+    file_size INTEGER NOT NULL CHECK(file_size >= 0),
+    page_or_sheet_count INTEGER NOT NULL DEFAULT 0 CHECK(page_or_sheet_count >= 0),
+    ingestion_status TEXT NOT NULL CHECK(ingestion_status IN ('pending','indexed','partial','failed','archived')),
+    extraction_error TEXT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TABLE: student_concept_mastery
+CREATE TABLE student_concept_mastery (
+    student_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    ability_estimate REAL NOT NULL DEFAULT 0.50 CHECK(ability_estimate >= 0.05 AND ability_estimate <= 0.95),
+    mastery_band TEXT NOT NULL DEFAULT 'Building Baseline'
+        CHECK(mastery_band IN ('Building Baseline','Needs Practice','Developing','Proficient','Strong')),
+    raw_correct_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_correct_count >= 0),
+    raw_attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_attempt_count >= 0),
+    hint_adjusted_credit_sum REAL NOT NULL DEFAULT 0.0 CHECK(hint_adjusted_credit_sum >= 0.0),
+    last_delta REAL NOT NULL DEFAULT 0.0,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (student_name, subject, concept)
+);
+
+-- TABLE: student_review_schedule
+CREATE TABLE student_review_schedule (
+    schedule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT NOT NULL,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    next_due_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    interval_days REAL NOT NULL DEFAULT 1.0 CHECK(interval_days >= 0.5),
+    repetition_count INTEGER NOT NULL DEFAULT 0 CHECK(repetition_count >= 0),
+    last_reviewed_at TIMESTAMP NULL,
+    status TEXT NOT NULL DEFAULT 'due' CHECK(status IN ('pending','due','completed','snoozed')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(student_name, question_id)
+);
+
+-- INDEX: idx_ao_origin
+CREATE INDEX idx_ao_origin ON attempt_origin(origin);
+
+-- INDEX: idx_aqd_attempt_id
+CREATE INDEX idx_aqd_attempt_id ON attempt_question_diagnostics(attempt_id);
+
+-- INDEX: idx_aqd_error_class
+CREATE INDEX idx_aqd_error_class ON attempt_question_diagnostics(error_class);
+
+-- INDEX: idx_aqd_question_id
+CREATE INDEX idx_aqd_question_id ON attempt_question_diagnostics(question_id);
+
+-- INDEX: idx_as_student
+CREATE INDEX idx_as_student ON adaptive_sessions(student_name, status);
+
+-- INDEX: idx_asi_session
+CREATE INDEX idx_asi_session ON adaptive_session_items(session_id, step_number);
 
 -- INDEX: idx_attempt_answers_attempt_id
 CREATE INDEX idx_attempt_answers_attempt_id ON attempt_answers(attempt_id);
@@ -64,5 +382,82 @@ CREATE INDEX idx_attempt_answers_attempt_id ON attempt_answers(attempt_id);
 -- INDEX: idx_attempts_quiz_id
 CREATE INDEX idx_attempts_quiz_id ON attempts(quiz_id);
 
+-- INDEX: idx_chunk_emb_space
+CREATE INDEX idx_chunk_emb_space ON chunk_embeddings(provider, model, dimensions, vector_kind);
+
+-- INDEX: idx_gce_subject
+CREATE INDEX idx_gce_subject ON galaxy_coverage_events(subject, concept);
+
+-- INDEX: idx_qa_question_id
+CREATE INDEX idx_qa_question_id ON question_audits(question_id);
+
+-- INDEX: idx_qe_chunk_id
+CREATE INDEX idx_qe_chunk_id ON question_evidence(chunk_id);
+
+-- INDEX: idx_qi_concept
+CREATE INDEX idx_qi_concept ON question_intelligence(concept);
+
+-- INDEX: idx_qi_evidence_status
+CREATE INDEX idx_qi_evidence_status ON question_intelligence(evidence_status);
+
+-- INDEX: idx_qi_review_status
+CREATE INDEX idx_qi_review_status ON question_intelligence(review_status);
+
+-- INDEX: idx_qis_miskey
+CREATE INDEX idx_qis_miskey ON question_item_stats(suspected_miskey);
+
+-- INDEX: idx_qm_label
+CREATE INDEX idx_qm_label ON question_misconceptions(misconception_label);
+
+-- INDEX: idx_qm_question_id
+CREATE INDEX idx_qm_question_id ON question_misconceptions(question_id);
+
+-- INDEX: idx_qre_question_id
+CREATE INDEX idx_qre_question_id ON question_receipt_events(question_id);
+
+-- INDEX: idx_qre_quiz_id
+CREATE INDEX idx_qre_quiz_id ON question_receipt_events(quiz_id);
+
+-- INDEX: idx_qrp_status
+CREATE INDEX idx_qrp_status ON question_repair_proposals(status, source_question_id);
+
 -- INDEX: idx_questions_quiz_id
 CREATE INDEX idx_questions_quiz_id ON questions(quiz_id);
+
+-- INDEX: idx_quiz_workflow_status
+CREATE INDEX idx_quiz_workflow_status ON quiz_workflow(status);
+
+-- INDEX: idx_scm_student
+CREATE INDEX idx_scm_student ON student_concept_mastery(student_name, subject);
+
+-- INDEX: idx_source_chunks_doc_id
+CREATE INDEX idx_source_chunks_doc_id ON source_chunks(document_id);
+
+-- INDEX: idx_source_docs_status
+CREATE INDEX idx_source_docs_status ON source_documents(ingestion_status);
+
+-- INDEX: idx_source_docs_subject
+CREATE INDEX idx_source_docs_subject ON source_documents(subject);
+
+-- INDEX: idx_srs_student_due
+CREATE INDEX idx_srs_student_due ON student_review_schedule(student_name, next_due_at, status);
+
+-- TRIGGER: source_chunks_ad
+CREATE TRIGGER source_chunks_ad AFTER DELETE ON source_chunks BEGIN
+    INSERT INTO source_chunks_fts(source_chunks_fts, rowid, content, section_title, source_locator)
+    VALUES ('delete', old.chunk_id, old.content, COALESCE(old.section_title, ''), old.source_locator);
+END;
+
+-- TRIGGER: source_chunks_ai
+CREATE TRIGGER source_chunks_ai AFTER INSERT ON source_chunks BEGIN
+    INSERT INTO source_chunks_fts(rowid, content, section_title, source_locator)
+    VALUES (new.chunk_id, new.content, COALESCE(new.section_title, ''), new.source_locator);
+END;
+
+-- TRIGGER: source_chunks_au
+CREATE TRIGGER source_chunks_au AFTER UPDATE ON source_chunks BEGIN
+    INSERT INTO source_chunks_fts(source_chunks_fts, rowid, content, section_title, source_locator)
+    VALUES ('delete', old.chunk_id, old.content, COALESCE(old.section_title, ''), old.source_locator);
+    INSERT INTO source_chunks_fts(rowid, content, section_title, source_locator)
+    VALUES (new.chunk_id, new.content, COALESCE(new.section_title, ''), new.source_locator);
+END;
