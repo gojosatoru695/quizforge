@@ -89,6 +89,11 @@ _ADDITIVE_CSS = """
 [data-testid="stLayoutWrapper"]:has(> [data-testid="stVerticalBlock"][data-test-wrap="false"]) > [data-testid="stVerticalBlock"] {
   background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; min-width: 0;
 }
+[data-testid="stMain"] [data-testid="stBaseButton-primary"],
+[data-testid="stMain"] [data-testid="stBaseButton-secondary"],
+[data-testid="stDownloadButton"] button {
+  white-space: normal !important; height: auto !important; min-height: 2.5rem !important; line-height: 1.25 !important; padding: 0.45rem 0.85rem !important;
+}
 [data-testid="stMain"] [data-testid="stBaseButton-primary"] {
   background: linear-gradient(135deg, var(--indigo) 0%, #4F46E5 100%) !important; color: #FFFFFF !important;
   border: 1px solid rgba(255, 255, 255, .16) !important; box-shadow: 0 4px 16px rgba(99, 102, 241, .28);
@@ -143,9 +148,12 @@ _ADDITIVE_CSS = """
 .oa-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: .78rem; font-weight: 600; white-space: nowrap; }
 .oa-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .oa-kpi-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.oa-kpi-grid.cols-5 { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); }
-@media (max-width: 1180px) { .oa-kpi-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 680px) { .oa-kpi-grid.cols-4 { grid-template-columns: minmax(0, 1fr); } }
+.oa-kpi-grid.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1180px) {
+  .oa-kpi-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .oa-kpi-grid.cols-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) { .oa-kpi-grid.cols-4, .oa-kpi-grid.cols-5 { grid-template-columns: minmax(0, 1fr); } }
 .oa-results-grid { display: grid; grid-template-columns: minmax(230px, 270px) minmax(0, 1fr); gap: 14px; align-items: stretch; margin-bottom: 12px; }
 .oa-results-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 @media (max-width: 960px) { .oa-results-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -8,10 +8,12 @@ import sqlite3
 from typing import Any
 
 import plotly.graph_objects as go
+from pydantic import ValidationError
 import streamlit as st
 
 import config
 import db
+from llm_service import QuizGenerationError
 from services.document_ingestion import (
     SUPPORTED_EXTENSIONS,
     get_document_chunks,
@@ -146,7 +148,7 @@ def _render_course_materials() -> None:
                         )
                     st.session_state["cb_last_ingestion"] = rep.model_dump()
                     st.rerun()
-                except (ValueError, sqlite3.Error, OSError) as exc:
+                except Exception as exc:
                     st.markdown(
                         render_alert("error", "Ingestion Failed", config.redact_secret(str(exc))),
                         unsafe_allow_html=True,
@@ -240,13 +242,13 @@ def _render_course_materials() -> None:
                 unsafe_allow_html=True,
             )
             st.markdown(
-                f"**{doc['original_filename']}** · Subject: `{doc['subject']}` · "
+                f"**`{doc['original_filename']}`** · Subject: `{doc['subject']}` · "
                 f"SHA: `{str(doc['content_sha256'])[:12]}…` · Size: `{doc['file_size']} B` · Added `{doc['created_at_local']}`"
             )
             if doc.get("extraction_error"):
                 st.caption(f"Extraction note: {doc['extraction_error']}")
 
-            b1, b2, b3, b4 = st.columns(4, gap="small")
+            b1, b2, b3, b4 = st.columns([1.15, 1.25, 0.8, 0.8], gap="small")
             with b1:
                 if st.button("Preview Chunks", key=f"cb_doc_prev_{did}", width="stretch"):
                     cur = st.session_state.get("cb_open_doc_id")
@@ -373,8 +375,8 @@ def _render_bank_import() -> None:
                         )
                     st.session_state["cb_last_bank_import"] = rep.model_dump()
                     st.rerun()
-                except (ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
-                    st.markdown(render_alert("error", "Import Failed", str(exc)), unsafe_allow_html=True)
+                except (ValueError, json.JSONDecodeError, UnicodeDecodeError, OSError, sqlite3.Error) as exc:
+                    st.markdown(render_alert("error", "Import Failed", config.redact_secret(str(exc))), unsafe_allow_html=True)
 
     last_imp = st.session_state.get("cb_last_bank_import")
     if last_imp:
@@ -536,17 +538,64 @@ def _render_plotly_galaxy(vm: Any) -> None:
             )
         )
 
+    x_title = (
+        "Semantic PCA Dim 1 (unitless embedding projection)"
+        if vm.is_semantic_projection
+        else "Topic / Lexical Axis X (metadata layout)"
+    )
+    y_title = (
+        "Semantic PCA Dim 2 (unitless embedding projection)"
+        if vm.is_semantic_projection
+        else "Topic / Lexical Axis Y (metadata layout)"
+    )
     fig.update_layout(
         template="plotly_dark",
         paper_bgcolor="#0E1525",
         plot_bgcolor="#0E1525",
         height=460,
-        margin={"l": 16, "r": 16, "t": 28, "b": 16},
+        margin={"l": 16, "r": 16, "t": 28, "b": 24},
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.01, "xanchor": "left", "x": 0},
-        xaxis={"showgrid": True, "gridcolor": "rgba(255,255,255,0.05)", "zeroline": False, "title": "Component 1"},
-        yaxis={"showgrid": True, "gridcolor": "rgba(255,255,255,0.05)", "zeroline": False, "title": "Component 2"},
+        xaxis={"showgrid": True, "gridcolor": "rgba(255,255,255,0.05)", "zeroline": False, "title": x_title},
+        yaxis={"showgrid": True, "gridcolor": "rgba(255,255,255,0.05)", "zeroline": False, "title": y_title},
     )
     st.plotly_chart(fig, width="stretch", key="cb_galaxy_plotly")
+    st.caption(
+        "Spatial proximity reflects cosine/lexical similarity in the active vector space (not a graded exam metric). "
+        "Hover any node for exact coverage status, Bloom level, and evidence receipt counts."
+    )
+
+
+def _retry_gap_fill_in_mock(
+    *,
+    subject: str,
+    topic: str,
+    difficulty: str,
+    num_questions: int,
+    subject_scope: str | None,
+    document_ids: list[int] | None,
+    force_off: bool,
+) -> None:
+    """Switch engine state cleanly BEFORE widgets instantiate, then run grounded gap fill in Mock Mode."""
+    st.session_state["user_engine_pref"] = "Mock Mode"
+    st.session_state["use_mock_mode"] = True
+    st.session_state["sidebar_engine_mode"] = "Mock Mode"
+    st.session_state.pop("cb_gap_error", None)
+    try:
+        res = fill_syllabus_gap(
+            subject=subject,
+            topic=topic,
+            difficulty=difficulty,
+            num_questions=num_questions,
+            subject_scope=subject_scope,
+            document_ids=document_ids,
+            force_mock=True,
+            force_offline_embeddings=force_off,
+        )
+        st.session_state["cb_last_gap_fill"] = res.model_dump()
+        if not res.refused and res.retrieval is not None:
+            st.session_state["cb_last_retrieval"] = res.retrieval.model_dump()
+    except (QuizGenerationError, ValidationError, ValueError, sqlite3.Error) as exc:
+        st.session_state["cb_gap_error"] = config.redact_secret(str(exc))
 
 
 def _render_knowledge_galaxy() -> None:
@@ -664,20 +713,49 @@ def _render_knowledge_galaxy() -> None:
         with gc3:
             gap_mock = not config.has_live_llm() or bool(st.session_state.get("use_mock_mode", False))
             if st.button("Fill This Gap (Grounded Draft)", type="primary", key="cb_gap_fill_btn", width="stretch"):
-                res = fill_syllabus_gap(
-                    subject=g_subj if g_subj != "All subjects" else "General Course Material",
-                    topic=active_gap_topic,
-                    difficulty=gap_diff,
-                    num_questions=int(gap_cnt),
-                    subject_scope=g_subj if g_subj != "All subjects" else None,
-                    document_ids=[int(g_src)] if g_src is not None else None,
-                    force_mock=gap_mock,
-                    force_offline_embeddings=force_off,
+                try:
+                    with st.spinner("Retrieving supporting Course Brain chunks and drafting grounded items..."):
+                        res = fill_syllabus_gap(
+                            subject=g_subj if g_subj != "All subjects" else "General Course Material",
+                            topic=active_gap_topic,
+                            difficulty=gap_diff,
+                            num_questions=int(gap_cnt),
+                            subject_scope=g_subj if g_subj != "All subjects" else None,
+                            document_ids=[int(g_src)] if g_src is not None else None,
+                            force_mock=gap_mock,
+                            force_offline_embeddings=force_off,
+                        )
+                    st.session_state["cb_last_gap_fill"] = res.model_dump()
+                    st.session_state.pop("cb_gap_error", None)
+                    if not res.refused and res.retrieval is not None:
+                        st.session_state["cb_last_retrieval"] = res.retrieval.model_dump()
+                    st.rerun()
+                except (QuizGenerationError, ValidationError, ValueError, sqlite3.Error) as exc:
+                    err_detail = config.redact_secret(str(exc))
+                    st.session_state["cb_gap_error"] = err_detail
+                    st.rerun()
+
+        gap_err = st.session_state.get("cb_gap_error")
+        if gap_err:
+            st.markdown(
+                render_alert("error", "Grounded Gap Fill Error", str(gap_err)),
+                unsafe_allow_html=True,
+            )
+            if not gap_mock:
+                st.button(
+                    "Switch to Mock Mode & Retry Gap Fill",
+                    key="cb_gap_retry_mock_btn",
+                    on_click=_retry_gap_fill_in_mock,
+                    kwargs={
+                        "subject": g_subj if g_subj != "All subjects" else "General Course Material",
+                        "topic": active_gap_topic,
+                        "difficulty": gap_diff,
+                        "num_questions": int(gap_cnt),
+                        "subject_scope": g_subj if g_subj != "All subjects" else None,
+                        "document_ids": [int(g_src)] if g_src is not None else None,
+                        "force_off": force_off,
+                    },
                 )
-                st.session_state["cb_last_gap_fill"] = res.model_dump()
-                if not res.refused and res.retrieval is not None:
-                    st.session_state["cb_last_retrieval"] = res.retrieval.model_dump()
-                st.rerun()
 
         last_gap = st.session_state.get("cb_last_gap_fill")
         if last_gap:
@@ -1009,19 +1087,6 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    st.markdown(
-        render_kpi_grid(
-            [
-                render_kpi_card("Source Documents", str(counts["source_documents"]), accent="indigo"),
-                render_kpi_card("Indexed Chunks", str(counts["source_chunks"]), accent="live"),
-                render_kpi_card("Stored Embeddings", str(counts["chunk_embeddings"]), accent="mint"),
-                render_kpi_card("Evidence Receipts", str(counts["question_evidence"]), accent="amber"),
-            ],
-            cols=4,
-        ),
-        unsafe_allow_html=True,
-    )
-
     if st.session_state.get("course_brain_tab") not in _SUB_VIEWS:
         st.session_state["course_brain_tab"] = st.session_state.get("_prev_course_brain_tab", "Course Materials")
 
@@ -1034,6 +1099,20 @@ def render() -> None:
         )
         or st.session_state.get("_prev_course_brain_tab", "Course Materials")
     )
+
+    if selected_sub != "Knowledge Galaxy":
+        st.markdown(
+            render_kpi_grid(
+                [
+                    render_kpi_card("Source Documents", str(counts["source_documents"]), accent="indigo"),
+                    render_kpi_card("Indexed Chunks", str(counts["source_chunks"]), accent="live"),
+                    render_kpi_card("Stored Embeddings", str(counts["chunk_embeddings"]), accent="mint"),
+                    render_kpi_card("Evidence Receipts", str(counts["question_evidence"]), accent="amber"),
+                ],
+                cols=4,
+            ),
+            unsafe_allow_html=True,
+        )
 
     if selected_sub == "Course Materials":
         _render_course_materials()

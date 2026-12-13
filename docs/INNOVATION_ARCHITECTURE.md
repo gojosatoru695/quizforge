@@ -1,7 +1,7 @@
 # QuizForge AI — Next-Milestone Innovation Architecture
 
-**Document Status:** Architectural Blueprint & Baseline Audit *(Pre-Implementation — Zero Schema or UI Mutations Applied)*  
-**Baseline Git Commit:** `cb6db0a` (`feat(portals): separate Faculty and Student portals with isolated state and analytics`)  
+**Document Status:** Implemented & Verified *(Closed-Loop Features 1–5 Integrated Over Backward-Compatible SQLite Core)*  
+**Baseline Starting Commit:** `cb6db0a` -> **Current Milestone:** Dual-Portal Closed Loop (`Course Brain + Knowledge Galaxy`, `Receipts`, `Hint Ladder`, `Misconception DNA`, `Adaptive Compass + Self-Healing Bank`)  
 **Target Capabilities:**
 1. **Knowledge Galaxy** *(Interactive Course Concept Map + Grounded Retrieval)*
 2. **Receipts** *(Evidence-Backed Generation, Independent Audit & Faculty Approval Gate)*

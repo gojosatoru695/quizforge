@@ -2719,6 +2719,85 @@ def publish_draft_quiz(
     return code
 
 
+def detach_rejected_questions(
+    quiz_id: int,
+    *,
+    actor: str = "faculty",
+    db_path: str | Path | None = None,
+) -> int:
+    """Move `rejected` items out of a draft quiz into an isolated non-published archive container.
+
+    Preserves rejected question rows, audit history, and receipt events untouched while
+    leaving strictly approved/reviewed items inside the target draft so >=5 approved items
+    can publish cleanly. Refuses on already-published quizzes.
+    """
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        hdr = conn.execute(
+            """
+            SELECT q.subject, q.topic, q.difficulty, COALESCE(qw.status, 'draft') AS wf_status
+            FROM quizzes AS q
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
+            WHERE q.quiz_id = ?
+            """,
+            (int(quiz_id),),
+        ).fetchone()
+        if hdr is None:
+            raise ValueError(f"Quiz #{quiz_id} not found.")
+        if str(hdr["wf_status"]) == "published":
+            raise ValueError("Cannot detach questions from an already published quiz.")
+
+        rej_rows = conn.execute(
+            """
+            SELECT qs.question_id
+            FROM questions AS qs
+            INNER JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE qs.quiz_id = ? AND qi.review_status = 'rejected'
+            """,
+            (int(quiz_id),),
+        ).fetchall()
+        if not rej_rows:
+            return 0
+
+        cur_hold = conn.execute(
+            """
+            INSERT INTO quizzes (subject, topic, difficulty)
+            VALUES (?, ?, ?)
+            """,
+            (
+                str(hdr["subject"]),
+                f"{str(hdr['topic'])[:70]} [Rejected Archive]",
+                str(hdr["difficulty"]),
+            ),
+        )
+        hold_qid = int(cur_hold.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO quiz_workflow (quiz_id, status, quiz_code, source_type)
+            VALUES (?, 'archived', ?, 'ai_grounded')
+            """,
+            (hold_qid, f"REJ-{hold_qid:05d}"),
+        )
+        moved = 0
+        for row in rej_rows:
+            qid = int(row["question_id"])
+            conn.execute("UPDATE questions SET quiz_id = ? WHERE question_id = ?", (hold_qid, qid))
+            conn.execute(
+                """
+                INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                VALUES (?, ?, 'rejected', ?, ?)
+                """,
+                (
+                    qid,
+                    int(quiz_id),
+                    actor,
+                    json.dumps({"action": "detached_to_rejected_archive", "archive_quiz_id": hold_qid}),
+                ),
+            )
+            moved += 1
+        return moved
+
+
 def update_question_review_status(
     question_id: int,
     review_status: str,

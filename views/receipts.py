@@ -243,6 +243,31 @@ def render() -> None:
                         except ValueError as exc:
                             st.session_state["_receipts_flash_err"] = str(exc)
                             st.rerun()
+                    if app_q >= 5 and rej_q > 0 and unrev_q == 0:
+                        if st.button(
+                            f"Exclude {rej_q} Rejected & Publish {app_q} Approved →",
+                            key=f"rcpt_pub_excl_btn_{selected_quiz_id}",
+                            width="stretch",
+                        ):
+                            try:
+                                db.save_quiz_settings(
+                                    int(selected_quiz_id),
+                                    hints_enabled=bool(rc_h),
+                                    credit_preset=str(rc_p),
+                                )
+                                moved_n = db.detach_rejected_questions(int(selected_quiz_id), actor="faculty")
+                                code = db.publish_draft_quiz(int(selected_quiz_id))
+                                st.session_state["_receipts_flash_ok"] = (
+                                    f"Archived {moved_n} rejected item(s) and published {app_q} approved question(s) as `{code}`."
+                                )
+                                st.rerun()
+                            except (ValueError, sqlite3.Error) as exc:
+                                st.session_state["_receipts_flash_err"] = config.redact_secret(str(exc))
+                                st.rerun()
+                    elif rej_q > 0 and app_q < 5:
+                        st.caption(
+                            f"Need >= 5 approved questions to publish ({app_q} approved, {rej_q} rejected). Edit or add bank items first."
+                        )
 
     if not filtered_items:
         st.markdown(
@@ -412,7 +437,7 @@ def render() -> None:
                             )
 
             # Action Bar: Approve | Edit then approve | Request one rewrite | Reject
-            b1, b2, b3, b4 = st.columns(4, gap="small")
+            b1, b2, b3, b4 = st.columns([0.95, 1.25, 1.35, 0.75], gap="small")
             with b1:
                 already_approved = rev_stat == "approved"
                 if st.button(
@@ -432,7 +457,7 @@ def render() -> None:
             with b2:
                 edit_open_key = f"rcpt_edit_open_{qid}"
                 if st.button(
-                    "Close Editor" if st.session_state.get(edit_open_key) else "Edit then approve",
+                    "Close Editor" if st.session_state.get(edit_open_key) else "Edit & Approve",
                     key=f"rcpt_edit_tog_{qid}",
                     width="stretch",
                 ):
@@ -443,7 +468,7 @@ def render() -> None:
                 rewrite_lbl = (
                     "Rewrite Used (1/1)"
                     if repair_cnt >= 1
-                    else ("No Evidence Chunk" if len(ev_list) == 0 else "Request one rewrite")
+                    else ("No Evidence Chunk" if len(ev_list) == 0 else "Request Rewrite")
                 )
                 if st.button(
                     rewrite_lbl,

@@ -219,9 +219,9 @@ def render_bank_health_panel() -> None:
                         key=f"bh_retire_{pid}",
                     )
 
-                act1, act2, act3, act4 = st.columns(4, gap="small")
+                act1, act2, act3, act4 = st.columns([1.45, 0.75, 0.75, 1.05], gap="small")
                 with act1:
-                    if st.button("Approve Revision → Clone", key=f"bh_app_{pid}", type="primary", width="stretch"):
+                    if st.button("Approve & Clone", key=f"bh_app_{pid}", type="primary", width="stretch"):
                         try:
                             res_app = approve_repair_proposal(
                                 pid,
@@ -328,9 +328,9 @@ def render_bank_health_panel() -> None:
                     unsafe_allow_html=True,
                 )
 
-            tb1, tb2, tb3 = st.columns([1.4, 0.8, 0.9], gap="small")
+            tb1, tb2, tb3 = st.columns([1.45, 0.75, 0.95], gap="small")
             with tb1:
-                if st.button("Draft Non-Destructive Repair →", key=f"bh_gen_prop_{qid}", width="stretch", disabled=retired):
+                if st.button("Draft Non-Destructive Repair", key=f"bh_gen_prop_{qid}", width="stretch", disabled=retired):
                     try:
                         prop_res = generate_repair_proposal(qid, force_mock=force_mock)
                         st.session_state["_bh_flash_ok"] = f"Drafted Repair Proposal #{prop_res['proposal_id']} for Q#{qid} above."

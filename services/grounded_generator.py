@@ -189,7 +189,8 @@ def _chat_completion_with_meta(
 
 def _extract_candidate_sentences(hits: Sequence[Any]) -> list[tuple[int, str, str, str]]:
     """Extract clean verifiable factual sentences verbatim from retrieved Course Brain chunks."""
-    sentences: list[tuple[int, str, str, str]] = []
+    punctuated: list[tuple[int, str, str, str]] = []
+    other: list[tuple[int, str, str, str]] = []
     for h in hits:
         raw_content = str(h.content)
         # Split cleanly across single/double newlines or sentence breaks while keeping exact substrings.
@@ -200,7 +201,12 @@ def _extract_candidate_sentences(hits: Sequence[Any]) -> list[tuple[int, str, st
             if len(clean) > 220:
                 clean = clean[:220].rsplit(" ", 1)[0].strip()
             if len(clean) >= 16:
-                sentences.append((int(h.chunk_id), str(h.original_filename), str(h.source_locator), clean))
+                entry = (int(h.chunk_id), str(h.original_filename), str(h.source_locator), clean)
+                if clean.endswith((".", "!", "?")):
+                    punctuated.append(entry)
+                else:
+                    other.append(entry)
+    sentences = punctuated + other
     if not sentences:
         for h in hits:
             fallback = " ".join(str(h.content).strip().split())[:200]

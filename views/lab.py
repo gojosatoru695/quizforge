@@ -366,7 +366,7 @@ def render() -> None:
                 unsafe_allow_html=True,
             )
 
-        with st.expander("Course Brain & Receipts Supplementary Tables & FTS5 Status", expanded=False):
+        with st.expander("Extended Platform Tables & FTS5 Status (Course Brain, Receipts, DNA, Adaptive, Health)", expanded=False):
             db.init_course_brain_db()
             supp_counts = db.course_brain_table_counts()
             st.caption(f"SQLite FTS5 Available: {'Yes ✓' if db.has_fts5() else 'No (Lexical Fallback)'}")

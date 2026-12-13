@@ -389,20 +389,35 @@ def _build_safe_concept_cue(
     q_text = str(question.get("question_text") or "")
     correct_opt = str(question.get("correct_option") or "A").strip().upper()
     correct_text = str(question.get(f"option_{correct_opt.lower()}") or "")
+    norm_ans = normalize_quote_text(correct_text)
     ans_unique = _content_tokens(correct_text) - _content_tokens(q_text)
+
+    def _spoils(candidate: str) -> bool:
+        norm_cand = normalize_quote_text(candidate)
+        if len(norm_ans) >= 5 and norm_ans in norm_cand:
+            return True
+        cand_toks = _content_tokens(candidate)
+        return bool(ans_unique & cand_toks) or (len(_content_tokens(correct_text)) > 0 and _content_tokens(correct_text) <= cand_toks)
 
     safe_loc = _sanitize_locator_for_student(
         str(chunk.get("source_locator") or "notes"),
         question_text=q_text,
         correct_text=correct_text,
     )
+    if _spoils(safe_loc):
+        safe_loc = "course notes"
+
+    fname_label = "the indexed course notes" if _spoils(fname) else f"'{fname}'"
+
     safe_topic = topic or "this module's core rule"
-    if ans_unique & _content_tokens(safe_topic):
+    if _spoils(safe_topic):
         safe_topic = "this topic's core mechanism"
 
-    focus = sec if (sec and len(sec) <= 80 and not (ans_unique & _content_tokens(sec))) else safe_topic
+    focus = sec if (sec and len(sec) <= 80 and not _spoils(sec)) else safe_topic
+    if _spoils(focus):
+        focus = "the core rule for this unit"
     return (
-        f"Concept cue: revisit '{focus}' in '{fname}' ({safe_loc}) and check which choice "
+        f"Concept cue: revisit '{focus}' in {fname_label} ({safe_loc}) and check which choice "
         "satisfies all preconditions stated in class rather than partial shortcuts."
     )
 

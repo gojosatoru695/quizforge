@@ -241,7 +241,10 @@ def _parse_tabular_upload(filename: str, raw_bytes: bytes) -> tuple[str, list[di
     if ext == "xlsx":
         if openpyxl is None:
             raise ValueError("`openpyxl` is not installed; XLSX question bank import is unavailable.")
-        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        except Exception as exc:
+            raise ValueError(f"Could not read XLSX workbook cleanly: {exc}") from exc
         try:
             rows_out: list[dict[str, Any]] = []
             for sheet_name in wb.sheetnames:
