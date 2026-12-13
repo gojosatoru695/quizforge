@@ -149,6 +149,18 @@ def _keep_builder_mode() -> None:
         st.session_state["_prev_builder_mode"] = st.session_state["builder_mode"]
 
 
+def _open_receipts_for_quiz(quiz_id: int) -> None:
+    st.session_state["receipts_selected_quiz_id"] = int(quiz_id)
+    st.session_state["_rcpt_apply_preselect"] = True
+    st.session_state["builder_mode"] = "Receipts & Approval"
+    st.session_state["_prev_builder_mode"] = "Receipts & Approval"
+
+
+def _open_course_brain_from_builder() -> None:
+    st.session_state["active_workspace"] = "Course Brain"
+    st.session_state["workspace"] = "Course Brain"
+
+
 def _effective_force_mock() -> bool:
     if not config.has_live_llm():
         return True
@@ -580,10 +592,21 @@ def render() -> None:
 
     mode = st.segmented_control(
         "Creation Method",
-        options=["AI Quiz Generator", "Manual Quiz Builder"],
+        options=[
+            "AI Quiz Generator",
+            "Course-Grounded (Receipts)",
+            "Manual Quiz Builder",
+            "Receipts & Approval",
+        ],
         key="builder_mode",
         on_change=_keep_builder_mode,
     ) or st.session_state.get("_prev_builder_mode", "AI Quiz Generator")
+
+    if mode == "Receipts & Approval":
+        from views import receipts as receipts_view
+
+        receipts_view.render()
+        return
 
     if "subject" not in st.session_state:
         st.session_state["subject"] = draft["subject"]
@@ -739,6 +762,9 @@ def render() -> None:
                 )
                 st.code(gen_res.raw_json, language="json")
                 st.code(json.dumps(QuizPayload.model_json_schema(), indent=2), language="json")
+    elif mode == "Course-Grounded (Receipts)":
+        _render_course_grounded_studio()
+        return
     else:
         # Manual Quiz Builder header fields
         with st.container(border=True):
@@ -773,3 +799,215 @@ def render() -> None:
             draft["source_mode"] = "MANUAL"
 
     _render_question_editor_and_preview(draft)
+
+
+def _render_course_grounded_studio() -> None:
+    """Grounded generation workspace anchored to Course Brain chunks, quotes, and quality auditing."""
+    from services.document_ingestion import list_source_documents
+    from services.grounded_generator import generate_grounded_quiz_draft
+    from styles import render_provenance_badge, render_receipt_badge
+
+    docs = list_source_documents(include_archived=False)
+    indexed_docs = [d for d in docs if d["ingestion_status"] in ("indexed", "partial")]
+
+    cfg = config.get_llm_config()
+    config_valid = len(config.validate_llm_config(cfg)) == 0
+    force_mock = _effective_force_mock()
+    auditor_live = config.has_live_auditor() and not force_mock
+
+    with st.container(border=True):
+        st.markdown(
+            f'<div class="oa-pill-row" style="margin-bottom:8px;">'
+            f"{render_status_pill('MOCK MODE (Demo-Safe)' if force_mock else 'LIVE LLM GROUNDED', kind='mock' if force_mock else 'live')} "
+            f"{render_status_pill('Auditor: AI_AUDITED' if auditor_live else 'Auditor: RULE-BASED', kind='live' if auditor_live else 'warn')} "
+            f"{render_status_pill(f'Pass Threshold ≥ {config.get_audit_pass_threshold():.0f}', kind='info')}</div>",
+            unsafe_allow_html=True,
+        )
+
+        if not indexed_docs:
+            st.markdown(
+                render_alert(
+                    "warn",
+                    "No Course Materials Indexed Yet",
+                    "Upload PDF, DOCX, PPTX, TXT, MD, CSV, JSON, or XLSX syllabus files in **Course Brain** first. Grounded generation refuses when no supporting chunks exist.",
+                ),
+                unsafe_allow_html=True,
+            )
+            st.button(
+                "Go to Course Brain Upload →",
+                key="cg_go_cb_btn",
+                on_click=_open_course_brain_from_builder,
+            )
+
+        doc_subjects = sorted({str(d["subject"]) for d in indexed_docs if str(d["subject"]).strip()})
+        default_subj = st.session_state.get("cg_subject") or (doc_subjects[0] if doc_subjects else "Operating Systems")
+
+        c1, c2 = st.columns([1.2, 1.2], gap="medium")
+        with c1:
+            cg_subj = st.text_input("Subject", value=str(default_subj), key="cg_subject")
+            cg_topic = st.text_input(
+                "Topic / Target Concept",
+                value=st.session_state.get("cg_topic", "Deadlocks & Virtual Memory"),
+                key="cg_topic",
+            )
+        with c2:
+            doc_options = [int(d["document_id"]) for d in indexed_docs]
+            doc_labels = {
+                int(d["document_id"]): f"#{d['document_id']} · {d['original_filename']} ({d['subject']} · {d['chunk_count']} chunks)"
+                for d in indexed_docs
+            }
+            selected_docs = st.multiselect(
+                "Course Sources (leave empty for all indexed sources in course)",
+                options=doc_options,
+                format_func=lambda did: doc_labels.get(int(did), f"Doc #{did}"),
+                key="cg_doc_multiselect",
+            )
+            cg_scope_all = st.checkbox(
+                "Search across entire indexed Course Brain (ignore subject filter on source files)",
+                value=True,
+                key="cg_scope_all",
+            )
+
+        o1, o2, o3, o4 = st.columns([0.9, 1.0, 1.1, 0.9], gap="medium")
+        with o1:
+            cg_diff = st.segmented_control(
+                "Difficulty",
+                options=["Easy", "Medium"],
+                default="Medium",
+                key="cg_difficulty",
+            ) or "Medium"
+        with o2:
+            cg_bloom = st.selectbox(
+                "Bloom Level (Optional)",
+                options=["Remember", "Understand", "Apply", "Analyze", "Evaluate", "Create"],
+                index=2,
+                key="cg_bloom",
+            )
+        with o3:
+            cg_style = st.selectbox(
+                "Question Style (Optional)",
+                options=["Conceptual", "Applied Scenario", "Code Tracing", "Definition & Recall"],
+                key="cg_style",
+            )
+        with o4:
+            cg_count = st.slider("Questions", min_value=5, max_value=10, value=5, key="cg_num_q")
+
+        gen_grounded_clicked = st.button(
+            "Generate Grounded Quiz Draft & Verify Receipts",
+            type="primary",
+            key="cg_generate_btn",
+            width="stretch",
+        )
+
+    if gen_grounded_clicked:
+        try:
+            req = QuizRequest(
+                subject=cg_subj,
+                topic=cg_topic,
+                difficulty=cg_diff,  # type: ignore[arg-type]
+                num_questions=int(cg_count),
+            )
+        except ValidationError as exc:
+            st.markdown(
+                render_alert("error", "Invalid Grounded Quiz Input", " • ".join(friendly_errors(exc))),
+                unsafe_allow_html=True,
+            )
+            return
+
+        try:
+            with st.spinner("Retrieving Course Brain chunks, grounding MCQs, checking verbatim quotes & auditing..."):
+                outcome = generate_grounded_quiz_draft(
+                    subject=req.subject,
+                    topic=req.topic,
+                    difficulty=req.difficulty,
+                    num_questions=req.num_questions,
+                    subject_scope=None if cg_scope_all else req.subject,
+                    document_ids=selected_docs or None,
+                    bloom_level=cg_bloom,
+                    question_style=cg_style,
+                    force_mock=force_mock,
+                )
+            st.session_state["cg_last_outcome"] = outcome.model_dump()
+            st.session_state.pop("cg_gen_error", None)
+        except QuizGenerationError as exc:
+            st.session_state["cg_gen_error"] = {"msg": exc.user_message, "detail": exc.detail}
+            st.session_state.pop("cg_last_outcome", None)
+        except (ValueError, sqlite3.Error) as exc:
+            st.session_state["cg_gen_error"] = {"msg": config.redact_secret(str(exc)), "detail": ""}
+
+    cg_err = st.session_state.get("cg_gen_error")
+    if cg_err:
+        st.markdown(
+            render_alert("error", "Grounded Generation Failed", f"{cg_err['msg']} {cg_err['detail']}".strip()),
+            unsafe_allow_html=True,
+        )
+
+    last_out = st.session_state.get("cg_last_outcome")
+    if last_out:
+        if last_out["refused"]:
+            st.markdown(
+                render_alert("warn", "Grounded Generation Refused — Missing Source Support", str(last_out["refusal_reason"])),
+                unsafe_allow_html=True,
+            )
+            return
+
+        draft_id = int(last_out["draft_quiz_id"])
+        gen_qs = list(last_out["generated_questions"])
+        style_ids = list(last_out.get("style_example_ids") or [])
+        ver_cnt = sum(1 for q in gen_qs if q.get("evidence_status") == "evidence_verified")
+        pass_cnt = sum(1 for q in gen_qs if q.get("audit_verdict") == "pass")
+
+        st.markdown(
+            render_alert(
+                "valid",
+                f"Grounded Draft Quiz #{draft_id} Created — Ready for Faculty Receipts Review",
+                f"{len(gen_qs)} question(s) persisted in `draft` status (`{last_out['mode']}`, "
+                f"verified quotes: {ver_cnt}/{len(gen_qs)}, audit pass: {pass_cnt}/{len(gen_qs)}). "
+                "Explicit approval is required in **Receipts & Approval** before students can attempt this quiz.",
+            ),
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            f"Prompt Version: `{last_out.get('prompt_version')}` · Model: `{last_out.get('model_used')}` · "
+            f"Latency: `{last_out.get('latency_ms', 0):.1f} ms` · Few-Shot Style Example IDs (tone only): `{style_ids or 'None'}`"
+        )
+
+        a1, a2 = st.columns([1.4, 1.0], gap="medium")
+        with a1:
+            st.button(
+                "Inspect Quotes & Approve in Receipts Queue →",
+                type="primary",
+                key=f"cg_open_rcpt_{draft_id}",
+                width="stretch",
+                on_click=_open_receipts_for_quiz,
+                args=(draft_id,),
+            )
+        with a2:
+            st.download_button(
+                "Export Grounded Draft JSON",
+                data=json.dumps(last_out["generated_questions"], default=str, indent=2),
+                file_name=f"grounded_draft_{draft_id}.json",
+                mime="application/json",
+                key=f"cg_export_json_{draft_id}",
+                width="stretch",
+            )
+
+        for idx, gq in enumerate(gen_qs, start=1):
+            ev_refs = gq.get("evidence_refs") or []
+            vm_flag = ev_refs[0]["verification_method"] if ev_refs else None
+            aud_score = float(gq.get("quality_score") or 0.0)
+            aud_verdict_txt = str(gq.get("audit_verdict") or "").upper()
+            aud_lbl = f"Audit {aud_score:.1f}/100 ({aud_verdict_txt})"
+            rep_lbl = f"Repairs: {int(gq.get('repair_count') or 0)}/1"
+            st.markdown(
+                f'<div class="oa-pill-row" style="margin:8px 0 4px 0;">'
+                f"{render_provenance_badge(gq.get('provenance'), gq.get('review_status'))} "
+                f"{render_receipt_badge(gq.get('evidence_status'), gq.get('review_status'), vm_flag)} "
+                f"{render_status_pill(aud_lbl, kind='valid' if gq.get('audit_verdict') == 'pass' else 'warn')} "
+                f"{render_status_pill(rep_lbl, kind='info')}</div>",
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                render_question_card(idx, len(gen_qs), gq, cg_diff, show_answer=True),
+                unsafe_allow_html=True,
+            )

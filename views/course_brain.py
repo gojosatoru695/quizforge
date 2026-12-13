@@ -39,7 +39,9 @@ from styles import (
     render_kpi_card,
     render_kpi_grid,
     render_page_header,
+    render_provenance_badge,
     render_question_card,
+    render_receipt_badge,
     render_status_pill,
 )
 
@@ -506,8 +508,9 @@ def _render_plotly_galaxy(vm: Any) -> None:
         ("source", "Course Materials", "#38BDF8", "diamond", 15),
         ("concept", "Covered Concepts", "#A5B4FC", "circle", 12),
         ("untested_zone", "Untested Syllabus Zones", "#F59E0B", "star", 16),
-        ("approved_question", "Approved Questions", "#10B981", "circle", 9),
-        ("draft_question", "Draft / Review Questions", "#F43F5E", "triangle-up", 10),
+        ("approved_question", "Approved Questions", "#10B981", "circle", 10),
+        ("verified_question", "Verified (Pending Approval)", "#6366F1", "square", 10),
+        ("draft_question", "Draft / Unverified Questions", "#F43F5E", "triangle-up", 10),
     ]
     for kind, trace_name, color, symbol, msize in specs:
         group = [n for n in vm.nodes if n.node_kind == kind]
@@ -596,7 +599,7 @@ def _render_knowledge_galaxy() -> None:
         render_kpi_grid(
             [
                 render_kpi_card("Source Materials", str(h["total_documents"]), hint=f"{h['indexed_documents']} indexed · {h['partial_documents']} partial", accent="indigo"),
-                render_kpi_card("Approved Questions", str(h["approved_questions"]), hint=f"{h['draft_questions']} draft / needs review", accent="mint"),
+                render_kpi_card("Approved Questions", str(h["approved_questions"]), hint=f"{h.get('verified_questions', 0)} verified · {h['draft_questions']} draft", accent="mint"),
                 render_kpi_card("Untested Syllabus Zones", str(h["untested_zones"]), hint="Ready for Fill This Gap", accent="amber"),
                 render_kpi_card("Near-Duplicate Clusters", str(h["duplicate_clusters"]), hint=f"{h['compatible_vectors']} compatible vectors", accent="rose" if h["duplicate_clusters"] else "slate"),
             ],
@@ -705,14 +708,18 @@ def _render_knowledge_galaxy() -> None:
 
                 p1, p2 = st.columns(2, gap="medium")
                 with p1:
-                    if len(last_gap["generated_questions"]) >= 5 and st.button(
-                        "Approve & Publish Draft to Student Portal",
-                        key=f"cb_pub_gap_{last_gap['draft_quiz_id']}",
+                    if st.button(
+                        "Review Receipts & Approve Draft →",
+                        key=f"cb_open_rcpt_{last_gap['draft_quiz_id']}",
                         type="primary",
                         width="stretch",
                     ):
-                        code = db.publish_draft_quiz(int(last_gap["draft_quiz_id"]))
-                        st.toast(f"Published grounded quiz as {code}!", icon="✅")
+                        st.session_state["receipts_selected_quiz_id"] = int(last_gap["draft_quiz_id"])
+                        st.session_state["_rcpt_apply_preselect"] = True
+                        st.session_state["active_workspace"] = "Create Quiz"
+                        st.session_state["workspace"] = "Create Quiz"
+                        st.session_state["builder_mode"] = "Receipts & Approval"
+                        st.session_state["_prev_builder_mode"] = "Receipts & Approval"
                         st.rerun()
                 with p2:
                     st.button(
@@ -755,17 +762,38 @@ def _render_knowledge_galaxy() -> None:
                 render_question_card(1, 1, q_obj, str(q_obj["difficulty"]), show_answer=True),
                 unsafe_allow_html=True,
             )
-            st.caption(
-                f"Workflow: `{q_obj['workflow_status']}` · Review: `{q_obj['review_status']}` · "
-                f"Provenance: `{q_obj['provenance']}` · Concept: `{q_obj['concept']}` · Bloom: `{q_obj['bloom_level']}`"
+            wf_pill_lbl = f"Workflow: {q_obj['workflow_status']}"
+            audit_pill_lbl = (
+                f"Audit: {float(q_obj['quality_score']):.1f}/100 ({q_obj.get('audit_mode') or 'RULE-BASED'})"
+                if q_obj.get("quality_score") is not None
+                else ""
+            )
+            st.markdown(
+                f'<div class="oa-pill-row" style="margin:6px 0;">'
+                f"{render_provenance_badge(q_obj.get('provenance'), q_obj.get('review_status'))} "
+                f"{render_receipt_badge(q_obj.get('evidence_status'), q_obj.get('review_status'))} "
+                f"{render_status_pill(wf_pill_lbl, kind='info')} "
+                + (
+                    render_status_pill(
+                        audit_pill_lbl,
+                        kind="valid" if str(q_obj.get("audit_verdict")) == "pass" else "warn",
+                    )
+                    if audit_pill_lbl
+                    else ""
+                )
+                + "</div>",
+                unsafe_allow_html=True,
             )
             ev_list = db.get_question_evidence_details(int(sel_q))
             if ev_list:
                 for ev in ev_list:
+                    is_exact = str(ev["verification_method"]) == "exact_substring"
+                    alert_kind = "valid" if is_exact else "error"
+                    arch_txt = " [ARCHIVED SOURCE]" if ev.get("ingestion_status") == "archived" else ""
                     st.markdown(
                         render_alert(
-                            "valid",
-                            f"Receipt · {ev['original_filename']} ({ev['source_locator']})",
+                            alert_kind,
+                            f"Receipt · {ev['original_filename']}{arch_txt} ({ev['source_locator']})",
                             f"Method: `{ev['verification_method']}` · Quote: \"{ev['evidence_quote']}\"",
                         ),
                         unsafe_allow_html=True,

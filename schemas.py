@@ -378,3 +378,209 @@ class GroundedQuizDraftPayload(BaseModel):
                 raise ValueError(f"question {idx} duplicates an earlier question_text")
             seen_stems.add(norm)
         return value
+
+
+AuditVerdict = Literal["pass", "revise", "reject"]
+AuditMode = Literal["AI_AUDITED", "RULE-BASED"]
+ReceiptBadgeState = Literal[
+    "evidence_missing",
+    "evidence_failed",
+    "evidence_verified",
+    "faculty_approved",
+]
+ProvenanceBadgeState = Literal["bank", "ai_draft", "ai_verified", "faculty_approved"]
+
+AUDIT_DIMENSION_SPECS: tuple[tuple[str, str, float], ...] = (
+    ("single_defensible_answer", "Single Defensible Correct Answer", 12.0),
+    ("factual_support", "Factual Support from Attached Evidence", 14.0),
+    ("quote_supports_key", "Evidence Quote Supports Correct Key", 12.0),
+    ("distinct_options", "Four Distinct Answer Options", 10.0),
+    ("plausible_distractors", "Plausible Same-Domain Distractors", 10.0),
+    ("clarity_and_assumptions", "Unambiguous Wording & Clear Assumptions", 10.0),
+    ("novelty_non_duplicate", "Non-Duplicate vs Question Bank", 8.0),
+    ("key_consistency", "Answer-Key & Explanation Consistency", 8.0),
+    ("explanation_quality", "Concise Educational Explanation Quality", 8.0),
+    ("difficulty_concept_alignment", "Difficulty & Concept Alignment", 8.0),
+)
+
+
+class GroundedCandidateItem(GroundedMCQItem):
+    """Grounded MCQ candidate with support explanation, style tracking, and citations."""
+
+    support_explanation: str = Field(
+        default="",
+        max_length=400,
+        description="Short explanation showing how the verbatim evidence quote proves the correct answer.",
+    )
+    style_example_ids: list[int] = Field(
+        default_factory=list,
+        description="Bank question IDs supplied only as few-shot style examples (never factual evidence).",
+    )
+    provider_citations: list[dict[str, object]] = Field(
+        default_factory=list,
+        description="Supplementary native citations returned by an LLM provider, when present.",
+    )
+    bloom_level: str = Field(default="understand", max_length=24)
+    question_style: str = Field(default="Conceptual", max_length=40)
+
+    @field_validator("support_explanation", "bloom_level", "question_style", mode="before")
+    @classmethod
+    def _clean_text_meta(cls, value: object) -> str:
+        return _collapse_whitespace(str(value or ""))
+
+    @field_validator("style_example_ids", mode="before")
+    @classmethod
+    def _clean_style_ids(cls, value: object) -> list[int]:
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple)):
+            out: list[int] = []
+            for item in value:
+                try:
+                    num = int(item)
+                    if num > 0 and num not in out:
+                        out.append(num)
+                except (TypeError, ValueError):
+                    continue
+            return out
+        return []
+
+
+class GroundedStudioDraftPayload(BaseModel):
+    """Structured LLM payload returned by Course-Grounded Quiz Studio generation."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    subject: str = Field(min_length=2, max_length=60)
+    topic: str = Field(min_length=2, max_length=100)
+    difficulty: Difficulty
+    bloom_level: str = Field(default="understand", max_length=24)
+    question_style: str = Field(default="Conceptual", max_length=40)
+    questions: list[GroundedCandidateItem]
+
+    @field_validator("subject", "topic", "bloom_level", "question_style", mode="before")
+    @classmethod
+    def _normalize_headers(cls, value: object) -> str:
+        return _collapse_whitespace(str(value or ""))
+
+    @field_validator("questions")
+    @classmethod
+    def _validate_questions_count(
+        cls, value: list[GroundedCandidateItem]
+    ) -> list[GroundedCandidateItem]:
+        if not (1 <= len(value) <= 10):
+            raise ValueError(f"must contain between 1 and 10 grounded questions (got {len(value)})")
+        seen_stems: set[str] = set()
+        for idx, item in enumerate(value, start=1):
+            norm = _collapse_whitespace(item.question_text).lower()
+            if norm in seen_stems:
+                raise ValueError(f"question {idx} duplicates an earlier question_text")
+            seen_stems.add(norm)
+        return value
+
+
+class DimensionScore(BaseModel):
+    """One rubric dimension in the 10-dimension question audit."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    dimension: str = Field(min_length=2, max_length=60)
+    label: str = Field(min_length=2, max_length=120)
+    score: float = Field(ge=0.0, le=10.0)
+    weight: float = Field(gt=0.0, le=100.0)
+    passed: bool
+    note: str = Field(default="", max_length=300)
+
+
+class AIAuditProposal(BaseModel):
+    """Pydantic-validated output proposed by an AI auditor before deterministic enforcement."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    dimension_scores: dict[str, float]
+    findings: list[str] = Field(default_factory=list)
+    suggested_repair: str = Field(default="", max_length=500)
+    proposed_verdict: AuditVerdict = "revise"
+
+    @field_validator("dimension_scores")
+    @classmethod
+    def _check_dimensions(cls, value: dict[str, float]) -> dict[str, float]:
+        expected = {key for key, _, _ in AUDIT_DIMENSION_SPECS}
+        cleaned: dict[str, float] = {}
+        for key in expected:
+            if key not in value:
+                raise ValueError(f"missing audit dimension score: {key}")
+            score_val = float(value[key])
+            if not (0.0 <= score_val <= 10.0):
+                raise ValueError(f"dimension {key} score must be between 0 and 10")
+            cleaned[key] = round(score_val, 2)
+        return cleaned
+
+    @field_validator("suggested_repair", mode="before")
+    @classmethod
+    def _strip_repair(cls, value: object) -> str:
+        return _collapse_whitespace(str(value or ""))
+
+    @field_validator("findings", mode="before")
+    @classmethod
+    def _clean_findings(cls, value: object) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        return [_collapse_whitespace(str(item))[:240] for item in value if _collapse_whitespace(str(item))]
+
+
+class AuditReport(BaseModel):
+    """Deterministic + AI audit output with enforced 0-100 score and threshold verdict."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    question_id: int | None = None
+    audit_mode: AuditMode
+    auditor_model: str = Field(default="rule-based-v1", max_length=120)
+    dimensions: list[DimensionScore]
+    deterministic_blockers: list[str] = Field(default_factory=list)
+    hard_reject: bool = False
+    findings: list[str] = Field(default_factory=list)
+    suggested_repair: str = Field(default="", max_length=500)
+    pass_threshold: float = Field(default=75.0, ge=1.0, le=100.0)
+    revise_threshold: float = Field(default=50.0, ge=0.0, le=99.0)
+    quality_score: float = Field(default=0.0, ge=0.0, le=100.0)
+    verdict: AuditVerdict = "revise"
+
+    @field_validator("dimensions")
+    @classmethod
+    def _require_ten_dimensions(cls, value: list[DimensionScore]) -> list[DimensionScore]:
+        expected = [key for key, _, _ in AUDIT_DIMENSION_SPECS]
+        got = [item.dimension for item in value]
+        if set(got) != set(expected) or len(got) != len(expected):
+            raise ValueError("audit must include all 10 required dimensions exactly once")
+        return value
+
+    @model_validator(mode="after")
+    def _compute_score_and_enforce_verdict(self) -> "AuditReport":
+        total_weight = sum(d.weight for d in self.dimensions)
+        raw_pct = (
+            sum((d.score / 10.0) * d.weight for d in self.dimensions) / total_weight * 100.0
+            if total_weight > 0
+            else 0.0
+        )
+        computed = round(max(0.0, min(100.0, raw_pct)), 1)
+
+        if self.hard_reject:
+            # Deterministic hard failures cannot pass or inflate above reject range.
+            computed = min(computed, round(max(0.0, self.revise_threshold - 1.0), 1))
+            self.verdict = "reject"
+        elif self.deterministic_blockers:
+            # Deterministic blockers can never hide behind a passing score or green verdict.
+            computed = min(computed, round(max(0.0, self.pass_threshold - 1.0), 1))
+            self.verdict = "reject" if computed < self.revise_threshold else "revise"
+        elif computed >= self.pass_threshold:
+            self.verdict = "pass"
+        elif computed >= self.revise_threshold:
+            self.verdict = "revise"
+        else:
+            self.verdict = "reject"
+
+        self.quality_score = computed
+        return self
+

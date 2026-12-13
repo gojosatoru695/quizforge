@@ -37,6 +37,8 @@ COURSE_BRAIN_TABLES: tuple[str, ...] = (
     "quiz_workflow",
     "question_intelligence",
     "question_evidence",
+    "question_audits",
+    "question_receipt_events",
 )
 _ALL_ALLOWED_TABLE_SET = frozenset(ALLOWED_TABLES + COURSE_BRAIN_TABLES)
 
@@ -154,6 +156,13 @@ CREATE TABLE IF NOT EXISTS question_intelligence (
     generator_model TEXT NULL,
     source_reference TEXT NULL,
     duplicate_flag TEXT NULL,
+    repair_count INTEGER NOT NULL DEFAULT 0 CHECK(repair_count >= 0),
+    style_example_ids_json TEXT NOT NULL DEFAULT '[]',
+    evidence_status TEXT NOT NULL DEFAULT 'evidence_missing' CHECK(evidence_status IN ('evidence_missing','evidence_failed','evidence_verified','faculty_approved')),
+    audit_verdict TEXT NULL CHECK(audit_verdict IS NULL OR audit_verdict IN ('pass','revise','reject')),
+    audit_mode TEXT NULL CHECK(audit_mode IS NULL OR audit_mode IN ('AI_AUDITED','RULE-BASED')),
+    question_style TEXT NOT NULL DEFAULT 'Conceptual',
+    supersedes_question_id INTEGER NULL REFERENCES questions(question_id) ON DELETE SET NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -163,8 +172,48 @@ CREATE TABLE IF NOT EXISTS question_evidence (
     chunk_id INTEGER NOT NULL REFERENCES source_chunks(chunk_id) ON DELETE RESTRICT,
     evidence_quote TEXT NOT NULL,
     verification_method TEXT NOT NULL CHECK(verification_method IN ('exact_substring','fuzzy_token','fts_overlap','llm_verified','faculty_linked')),
+    support_explanation TEXT NOT NULL DEFAULT '',
+    provider_citations_json TEXT NOT NULL DEFAULT '[]',
+    source_locator TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (question_id, chunk_id)
+);
+
+CREATE TABLE IF NOT EXISTS question_audits (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    audit_mode TEXT NOT NULL CHECK(audit_mode IN ('AI_AUDITED','RULE-BASED')),
+    auditor_model TEXT NOT NULL,
+    quality_score REAL NOT NULL CHECK(quality_score >= 0.0 AND quality_score <= 100.0),
+    verdict TEXT NOT NULL CHECK(verdict IN ('pass','revise','reject')),
+    dimensions_json TEXT NOT NULL,
+    deterministic_blockers_json TEXT NOT NULL DEFAULT '[]',
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    suggested_repair TEXT NOT NULL DEFAULT '',
+    pass_threshold REAL NOT NULL DEFAULT 75.0,
+    revise_threshold REAL NOT NULL DEFAULT 50.0,
+    repair_round INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS question_receipt_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    quiz_id INTEGER NOT NULL REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK(event_type IN (
+        'generated',
+        'evidence_checked',
+        'audited',
+        'rewritten',
+        'faculty_edited',
+        'approved',
+        'rejected',
+        'published',
+        'cloned_version'
+    )),
+    actor TEXT NOT NULL DEFAULT 'system',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX IF NOT EXISTS idx_source_docs_status ON source_documents(ingestion_status);
@@ -175,6 +224,9 @@ CREATE INDEX IF NOT EXISTS idx_quiz_workflow_status ON quiz_workflow(status);
 CREATE INDEX IF NOT EXISTS idx_qi_concept ON question_intelligence(concept);
 CREATE INDEX IF NOT EXISTS idx_qi_review_status ON question_intelligence(review_status);
 CREATE INDEX IF NOT EXISTS idx_qe_chunk_id ON question_evidence(chunk_id);
+CREATE INDEX IF NOT EXISTS idx_qa_question_id ON question_audits(question_id);
+CREATE INDEX IF NOT EXISTS idx_qre_question_id ON question_receipt_events(question_id);
+CREATE INDEX IF NOT EXISTS idx_qre_quiz_id ON question_receipt_events(quiz_id);
 """
 
 _FTS5_SCHEMA_SQL = """
@@ -251,6 +303,68 @@ def has_fts5(db_path: str | Path | None = None) -> bool:
         return False
 
 
+def _ensure_column(
+    conn: sqlite3.Connection,
+    table_name: str,
+    column_name: str,
+    column_ddl: str,
+) -> None:
+    """Idempotently add a column to an existing SQLite table when upgrading schemas."""
+    cols = {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}
+    if column_name not in cols:
+        conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_ddl}")
+
+
+def _migrate_receipts_schema(conn: sqlite3.Connection) -> None:
+    """Upgrade existing Course Brain databases cleanly to support Feature 2 Receipts columns."""
+    _ensure_column(conn, "question_intelligence", "repair_count", "repair_count INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(
+        conn,
+        "question_intelligence",
+        "style_example_ids_json",
+        "style_example_ids_json TEXT NOT NULL DEFAULT '[]'",
+    )
+    _ensure_column(
+        conn,
+        "question_intelligence",
+        "evidence_status",
+        "evidence_status TEXT NOT NULL DEFAULT 'evidence_missing'",
+    )
+    _ensure_column(conn, "question_intelligence", "audit_verdict", "audit_verdict TEXT NULL")
+    _ensure_column(conn, "question_intelligence", "audit_mode", "audit_mode TEXT NULL")
+    _ensure_column(
+        conn,
+        "question_intelligence",
+        "question_style",
+        "question_style TEXT NOT NULL DEFAULT 'Conceptual'",
+    )
+    _ensure_column(
+        conn,
+        "question_intelligence",
+        "supersedes_question_id",
+        "supersedes_question_id INTEGER NULL REFERENCES questions(question_id) ON DELETE SET NULL",
+    )
+    _ensure_column(
+        conn,
+        "question_evidence",
+        "support_explanation",
+        "support_explanation TEXT NOT NULL DEFAULT ''",
+    )
+    _ensure_column(
+        conn,
+        "question_evidence",
+        "provider_citations_json",
+        "provider_citations_json TEXT NOT NULL DEFAULT '[]'",
+    )
+    _ensure_column(
+        conn,
+        "question_evidence",
+        "source_locator",
+        "source_locator TEXT NOT NULL DEFAULT ''",
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_qi_evidence_status ON question_intelligence(evidence_status)")
+
+
 def _backfill_legacy_workflows(conn: sqlite3.Connection) -> None:
     """Idempotently register existing pre-migration quizzes and questions in supplementary metadata."""
     conn.execute(
@@ -279,7 +393,7 @@ def _backfill_legacy_workflows(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         INSERT OR IGNORE INTO question_intelligence (
-            question_id, concept, bloom_level, tags_json, provenance, review_status, generator_model
+            question_id, concept, bloom_level, tags_json, provenance, review_status, generator_model, evidence_status
         )
         SELECT
             qs.question_id,
@@ -302,21 +416,33 @@ def _backfill_legacy_workflows(conn: sqlite3.Connection) -> None:
             (
                 SELECT gl.model_used FROM generation_logs gl
                 WHERE gl.quiz_id = q.quiz_id ORDER BY gl.log_id DESC LIMIT 1
-            )
+            ),
+            CASE
+                WHEN COALESCE(qw.source_type, '') = 'manual' THEN 'faculty_approved'
+                ELSE 'evidence_missing'
+            END
         FROM questions AS qs
         INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
         LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
         """
     )
+    conn.execute(
+        """
+        UPDATE question_intelligence
+        SET evidence_status = 'faculty_approved'
+        WHERE provenance = 'faculty' AND evidence_status = 'evidence_missing'
+        """
+    )
 
 
 def init_course_brain_db(db_path: str | Path | None = None) -> dict[str, Any]:
-    """Ensure core 5 tables plus Feature 1 supplementary tables, FTS5, and backfill exist."""
+    """Ensure core 5 tables plus Feature 1 & 2 supplementary tables, FTS5, and migrations exist."""
     target = init_db(db_path)
     fts_ok = False
     with get_conn(target) as conn:
         first_setup = not _table_exists(conn, "source_documents")
         conn.executescript(_COURSE_BRAIN_SCHEMA_SQL)
+        _migrate_receipts_schema(conn)
         if first_setup:
             try:
                 conn.executescript(_FTS5_SCHEMA_SQL)
@@ -533,12 +659,20 @@ def save_quiz(
             )
 
         if _table_exists(conn, "question_intelligence"):
+            has_receipt_cols = _table_exists(conn, "question_audits")
+            if not has_receipt_cols:
+                _migrate_receipts_schema(conn)
             default_prov = (
                 "faculty"
                 if model_used in ("manual-author", "faculty-duplicate")
                 else ("ai_verified" if mode == "LIVE_LLM" else "ai_draft")
             )
-            default_rev = "approved" if workflow_status == "published" else "needs_review"
+            default_rev = (
+                "approved"
+                if (workflow_status == "published" or (workflow_status == "bank" and default_prov == "faculty"))
+                else "needs_review"
+            )
+            default_ev_status = "faculty_approved" if default_prov == "faculty" else "evidence_missing"
             for idx, qid in enumerate(inserted_qids):
                 meta_q = (
                     intelligence_items[idx]
@@ -548,14 +682,19 @@ def save_quiz(
                 tags_val = meta_q.get("tags_json")
                 if tags_val is None:
                     tags_val = json.dumps(list(meta_q.get("tags") or []))
+                style_val = meta_q.get("style_example_ids_json")
+                if style_val is None:
+                    style_val = json.dumps(list(meta_q.get("style_example_ids") or []))
                 conn.execute(
                     """
                     INSERT INTO question_intelligence (
                         question_id, concept, bloom_level, tags_json, provenance,
                         quality_score, review_status, prompt_version, generator_model,
-                        source_reference, duplicate_flag
+                        source_reference, duplicate_flag, repair_count, style_example_ids_json,
+                        evidence_status, audit_verdict, audit_mode, question_style,
+                        supersedes_question_id
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         qid,
@@ -569,6 +708,13 @@ def save_quiz(
                         str(meta_q.get("generator_model") or model_used),
                         str(meta_q.get("source_reference") or ""),
                         meta_q.get("duplicate_flag"),
+                        int(meta_q.get("repair_count") or 0),
+                        str(style_val),
+                        str(meta_q.get("evidence_status") or default_ev_status),
+                        meta_q.get("audit_verdict"),
+                        meta_q.get("audit_mode"),
+                        str(meta_q.get("question_style") or "Conceptual"),
+                        meta_q.get("supersedes_question_id"),
                     ),
                 )
 
@@ -577,18 +723,25 @@ def save_quiz(
                 if idx >= len(evidence_items):
                     continue
                 for ev in evidence_items[idx]:
+                    cit_val = ev.get("provider_citations_json")
+                    if cit_val is None:
+                        cit_val = json.dumps(list(ev.get("provider_citations") or []))
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO question_evidence (
-                            question_id, chunk_id, evidence_quote, verification_method
+                            question_id, chunk_id, evidence_quote, verification_method,
+                            support_explanation, provider_citations_json, source_locator
                         )
-                        VALUES (?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             qid,
                             int(ev["chunk_id"]),
                             str(ev["evidence_quote"]),
                             str(ev.get("verification_method") or "fuzzy_token"),
+                            str(ev.get("support_explanation") or ""),
+                            str(cit_val),
+                            str(ev.get("source_locator") or ""),
                         ),
                     )
         return quiz_id
@@ -880,6 +1033,8 @@ def get_question_bank(
             extra_cols += ", 'published' AS workflow_status, 'ai_generated' AS source_type"
 
         if has_qi:
+            if not _table_exists(conn, "question_audits"):
+                _migrate_receipts_schema(conn)
             extra_joins += " LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id"
             extra_cols += (
                 ", COALESCE(qi.concept, q.topic) AS concept"
@@ -891,6 +1046,13 @@ def get_question_bank(
                 ", qi.source_reference AS source_reference"
                 ", qi.duplicate_flag AS duplicate_flag"
                 ", qi.generator_model AS generator_model"
+                ", COALESCE(qi.repair_count, 0) AS repair_count"
+                ", COALESCE(qi.style_example_ids_json, '[]') AS style_example_ids_json"
+                ", COALESCE(qi.evidence_status, 'evidence_missing') AS evidence_status"
+                ", qi.audit_verdict AS audit_verdict"
+                ", qi.audit_mode AS audit_mode"
+                ", COALESCE(qi.question_style, 'Conceptual') AS question_style"
+                ", qi.supersedes_question_id AS supersedes_question_id"
             )
             if review_status.strip() and review_status != "All":
                 clauses.append("COALESCE(qi.review_status, 'approved') = ?")
@@ -904,12 +1066,21 @@ def get_question_bank(
                 ", q.topic AS concept, 'Understand' AS bloom_level, '[]' AS tags_json"
                 ", 'faculty' AS provenance, NULL AS quality_score, 'approved' AS review_status"
                 ", '' AS source_reference, NULL AS duplicate_flag, '' AS generator_model"
+                ", 0 AS repair_count, '[]' AS style_example_ids_json"
+                ", 'evidence_missing' AS evidence_status, NULL AS audit_verdict"
+                ", NULL AS audit_mode, 'Conceptual' AS question_style, NULL AS supersedes_question_id"
             )
 
         if has_qe:
-            extra_cols += ", (SELECT COUNT(*) FROM question_evidence qe WHERE qe.question_id = qs.question_id) AS evidence_count"
+            extra_cols += (
+                ", (SELECT COUNT(*) FROM question_evidence qe WHERE qe.question_id = qs.question_id) AS evidence_count"
+                ", (SELECT COUNT(*) FROM attempt_answers aa WHERE aa.question_id = qs.question_id) AS attempt_count"
+            )
         else:
-            extra_cols += ", 0 AS evidence_count"
+            extra_cols += (
+                ", 0 AS evidence_count"
+                ", (SELECT COUNT(*) FROM attempt_answers aa WHERE aa.question_id = qs.question_id) AS attempt_count"
+            )
 
         rows = conn.execute(
             f"""
@@ -1590,6 +1761,11 @@ def save_bank_import_container(
         return {"quiz_id": quiz_id, "question_ids": question_ids}
 
 
+def _normalize_for_match(text: str | None) -> str:
+    """Normalize whitespace and case for deterministic verbatim-quote verification."""
+    return " ".join(str(text or "").split()).lower()
+
+
 def save_grounded_draft_quiz(
     *,
     subject: str,
@@ -1601,9 +1777,12 @@ def save_grounded_draft_quiz(
     validation_status: str,
     latency_ms: int,
     raw_json: str,
+    prompt_version: str = "grounded-v2",
+    question_style: str = "Conceptual",
+    bloom_level: str = "Understand",
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Persist Knowledge Galaxy gap-fill candidates into `draft` workflow with `question_evidence`."""
+    """Persist grounded draft questions, evidence receipts, audits, and provenance events atomically."""
     if not questions:
         raise ValueError("Grounded draft requires at least 1 validated question.")
     init_course_brain_db(db_path)
@@ -1650,41 +1829,185 @@ def save_grounded_draft_quiz(
             )
             qid = int(q_cur.lastrowid)
             qids.append(qid)
+
+            audit_history = list(q.get("audit_history") or [])
+            latest_audit = audit_history[-1] if audit_history else q.get("audit_report")
+            q_score = q.get("quality_score")
+            a_verdict = q.get("audit_verdict")
+            a_mode = q.get("audit_mode")
+            if latest_audit is not None:
+                if hasattr(latest_audit, "model_dump"):
+                    latest_dict = latest_audit.model_dump()
+                else:
+                    latest_dict = dict(latest_audit)
+                q_score = latest_dict.get("quality_score")
+                a_verdict = latest_dict.get("verdict")
+                a_mode = latest_dict.get("audit_mode")
+
+            ev_status = str(q.get("evidence_status") or "")
+            if not ev_status:
+                evs_raw = list(q.get("evidence_refs") or [])
+                if not evs_raw:
+                    ev_status = "evidence_missing"
+                elif any(str(e.get("verification_method") or "") == "exact_substring" for e in evs_raw):
+                    ev_status = "evidence_verified"
+                else:
+                    ev_status = "evidence_failed"
+
+            provenance = str(q.get("provenance") or "")
+            if not provenance:
+                provenance = (
+                    "ai_verified"
+                    if (ev_status == "evidence_verified" and a_verdict == "pass")
+                    else "ai_draft"
+                )
+            review_status = str(q.get("review_status") or ("rejected" if a_verdict == "reject" else "needs_review"))
+            repair_count = int(q.get("repair_count") or 0)
+            style_ids = list(q.get("style_example_ids") or [])
+
             conn.execute(
                 """
                 INSERT INTO question_intelligence (
                     question_id, concept, bloom_level, tags_json, provenance,
-                    review_status, prompt_version, generator_model, source_reference
-                ) VALUES (?, ?, ?, ?, 'ai_draft', 'needs_review', 'grounded-v1', ?, ?)
+                    quality_score, review_status, prompt_version, generator_model,
+                    source_reference, duplicate_flag, repair_count, style_example_ids_json,
+                    evidence_status, audit_verdict, audit_mode, question_style
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     qid,
                     str(q.get("concept") or topic),
-                    str(q.get("bloom_level") or "Understand"),
+                    str(q.get("bloom_level") or bloom_level or "Understand"),
                     json.dumps(list(q.get("tags") or [])),
+                    provenance,
+                    q_score,
+                    review_status,
+                    str(q.get("prompt_version") or prompt_version),
                     model_used,
                     str(q.get("source_reference") or ""),
+                    q.get("duplicate_flag"),
+                    repair_count,
+                    json.dumps(style_ids),
+                    ev_status,
+                    a_verdict,
+                    a_mode,
+                    str(q.get("question_style") or question_style or "Conceptual"),
                 ),
             )
             for ev in q.get("evidence_refs", []):
+                cits = ev.get("provider_citations_json")
+                if cits is None:
+                    cits = json.dumps(list(ev.get("provider_citations") or []))
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO question_evidence (
-                        question_id, chunk_id, evidence_quote, verification_method
-                    ) VALUES (?, ?, ?, ?)
+                        question_id, chunk_id, evidence_quote, verification_method,
+                        support_explanation, provider_citations_json, source_locator
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         qid,
                         int(ev["chunk_id"]),
                         str(ev["evidence_quote"]),
                         str(ev.get("verification_method") or "fuzzy_token"),
+                        str(ev.get("support_explanation") or ""),
+                        str(cits),
+                        str(ev.get("source_locator") or ""),
+                    ),
+                )
+
+            audits_to_store = audit_history or ([q["audit_report"]] if q.get("audit_report") else [])
+            for r_idx, rep in enumerate(audits_to_store):
+                rep_d = rep.model_dump() if hasattr(rep, "model_dump") else dict(rep)
+                conn.execute(
+                    """
+                    INSERT INTO question_audits (
+                        question_id, audit_mode, auditor_model, quality_score, verdict,
+                        dimensions_json, deterministic_blockers_json, findings_json,
+                        suggested_repair, pass_threshold, revise_threshold, repair_round
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        qid,
+                        str(rep_d.get("audit_mode") or "RULE-BASED"),
+                        str(rep_d.get("auditor_model") or "rule-based-v1"),
+                        float(rep_d.get("quality_score") or 0.0),
+                        str(rep_d.get("verdict") or "revise"),
+                        json.dumps(rep_d.get("dimensions") or []),
+                        json.dumps(rep_d.get("deterministic_blockers") or []),
+                        json.dumps(rep_d.get("findings") or []),
+                        str(rep_d.get("suggested_repair") or ""),
+                        float(rep_d.get("pass_threshold") or 75.0),
+                        float(rep_d.get("revise_threshold") or 50.0),
+                        int(rep_d.get("repair_round", r_idx)),
+                    ),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                VALUES (?, ?, 'generated', ?, ?)
+                """,
+                (
+                    qid,
+                    quiz_id,
+                    model_used,
+                    json.dumps(
+                        {
+                            "mode": mode,
+                            "prompt_version": str(q.get("prompt_version") or prompt_version),
+                            "style_example_ids": style_ids,
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                VALUES (?, ?, 'evidence_checked', 'system', ?)
+                """,
+                (
+                    qid,
+                    quiz_id,
+                    json.dumps(
+                        {
+                            "evidence_status": ev_status,
+                            "chunk_ids": [int(ev["chunk_id"]) for ev in q.get("evidence_refs", [])],
+                        }
+                    ),
+                ),
+            )
+            if repair_count > 0:
+                conn.execute(
+                    """
+                    INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                    VALUES (?, ?, 'rewritten', ?, ?)
+                    """,
+                    (qid, quiz_id, model_used, json.dumps({"repair_count": repair_count})),
+                )
+            if audits_to_store:
+                conn.execute(
+                    """
+                    INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                    VALUES (?, ?, 'audited', ?, ?)
+                    """,
+                    (
+                        qid,
+                        quiz_id,
+                        str(a_mode or "RULE-BASED"),
+                        json.dumps({"quality_score": q_score, "verdict": a_verdict}),
                     ),
                 )
         return {"quiz_id": quiz_id, "question_ids": qids}
 
 
-def publish_draft_quiz(quiz_id: int, db_path: str | Path | None = None) -> str:
-    """Validate and transition a draft quiz into `published`, returning deterministic join code."""
+def publish_draft_quiz(
+    quiz_id: int,
+    *,
+    actor: str = "faculty",
+    db_path: str | Path | None = None,
+) -> str:
+    """Publish a draft quiz ONLY when all questions satisfy strict validation and faculty approval."""
     init_course_brain_db(db_path)
     quiz = get_quiz_with_questions(quiz_id, db_path=db_path, published_only=False)
     if quiz is None:
@@ -1697,28 +2020,73 @@ def publish_draft_quiz(quiz_id: int, db_path: str | Path | None = None) -> str:
             "questions": quiz["questions"],
         }
     )
-    code = format_quiz_code(quiz_id)
+
     with get_conn(db_path) as conn:
+        wf_row = conn.execute(
+            "SELECT COALESCE(source_type, 'ai_generated') AS source_type FROM quiz_workflow WHERE quiz_id = ?",
+            (int(quiz_id),),
+        ).fetchone()
+        source_type = str(wf_row["source_type"]) if wf_row else "ai_generated"
+
+        intel_rows = conn.execute(
+            """
+            SELECT qs.question_id,
+                   COALESCE(qi.review_status, 'needs_review') AS review_status,
+                   COALESCE(qi.evidence_status, 'evidence_missing') AS evidence_status,
+                   COALESCE(qi.provenance, 'ai_draft') AS provenance
+            FROM questions AS qs
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE qs.quiz_id = ?
+            ORDER BY qs.question_id ASC
+            """,
+            (int(quiz_id),),
+        ).fetchall()
+
+        unapproved = [
+            f"Q#{r['question_id']} ({r['review_status']})"
+            for r in intel_rows
+            if str(r["review_status"]) != "approved"
+        ]
+        if unapproved:
+            raise ValueError(
+                "Explicit faculty approval is required before publishing: "
+                + ", ".join(unapproved[:6])
+                + ("..." if len(unapproved) > 6 else "")
+            )
+
+        if source_type in ("ai_grounded", "adaptive"):
+            unverified = [
+                f"Q#{r['question_id']} ({r['evidence_status']})"
+                for r in intel_rows
+                if str(r["evidence_status"]) not in ("evidence_verified", "faculty_approved")
+            ]
+            if unverified:
+                raise ValueError(
+                    "Grounded quiz cannot publish with unverified evidence: "
+                    + ", ".join(unverified[:6])
+                )
+
+        code = format_quiz_code(quiz_id)
         conn.execute(
             """
             INSERT INTO quiz_workflow (quiz_id, status, quiz_code, source_type, published_at, updated_at)
-            VALUES (?, 'published', ?, 'ai_grounded', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (?, 'published', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
             ON CONFLICT(quiz_id) DO UPDATE SET
                 status = 'published',
                 quiz_code = excluded.quiz_code,
                 published_at = COALESCE(quiz_workflow.published_at, CURRENT_TIMESTAMP),
                 updated_at = CURRENT_TIMESTAMP
             """,
-            (quiz_id, code),
+            (int(quiz_id), code, source_type),
         )
-        conn.execute(
-            """
-            UPDATE question_intelligence
-            SET review_status = 'approved', updated_at = CURRENT_TIMESTAMP
-            WHERE question_id IN (SELECT question_id FROM questions WHERE quiz_id = ?)
-            """,
-            (quiz_id,),
-        )
+        for r in intel_rows:
+            conn.execute(
+                """
+                INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                VALUES (?, ?, 'published', ?, ?)
+                """,
+                (int(r["question_id"]), int(quiz_id), actor, json.dumps({"quiz_code": code})),
+            )
     return code
 
 
@@ -1748,7 +2116,7 @@ def get_question_evidence_details(
     question_id: int,
     db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Return all attached source chunk receipts for a question."""
+    """Return all attached source chunk receipts and citation metadata for a question."""
     init_course_brain_db(db_path)
     with get_conn(db_path) as conn:
         rows = conn.execute(
@@ -1758,6 +2126,9 @@ def get_question_evidence_details(
                 qe.chunk_id,
                 qe.evidence_quote,
                 qe.verification_method,
+                qe.support_explanation,
+                qe.provider_citations_json,
+                qe.source_locator AS receipt_locator,
                 qe.created_at,
                 sc.document_id,
                 sc.page_number,
@@ -1775,7 +2146,15 @@ def get_question_evidence_details(
             """,
             (int(question_id),),
         ).fetchall()
-    return [dict(r) for r in rows]
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["provider_citations"] = json.loads(str(item.get("provider_citations_json") or "[]"))
+        except (json.JSONDecodeError, TypeError):
+            item["provider_citations"] = []
+        out.append(item)
+    return out
 
 
 def get_source_evidence_links(
@@ -1971,3 +2350,896 @@ def get_schema_info(
                 "ddl": ddl_text,
             }
     return schema
+
+
+# ---------------------------------------------------------------------------
+# Feature 2 — Receipts, Auditing, Approval & Versioned Revisions APIs
+# ---------------------------------------------------------------------------
+
+
+def record_receipt_event(
+    question_id: int,
+    event_type: str,
+    *,
+    quiz_id: int | None = None,
+    actor: str = "system",
+    detail: Mapping[str, Any] | None = None,
+    db_path: str | Path | None = None,
+) -> int:
+    """Append an immutable provenance/approval event to `question_receipt_events`."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        resolved_quiz_id = quiz_id
+        if resolved_quiz_id is None:
+            row = conn.execute(
+                "SELECT quiz_id FROM questions WHERE question_id = ?",
+                (int(question_id),),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Question #{question_id} not found.")
+            resolved_quiz_id = int(row["quiz_id"])
+        cur = conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (int(question_id), int(resolved_quiz_id), event_type, str(actor or "system"), json.dumps(dict(detail or {}))),
+        )
+        return int(cur.lastrowid)
+
+
+def approve_question(
+    question_id: int,
+    *,
+    actor: str = "faculty",
+    allow_unverified: bool = False,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Explicitly approve a verified question for publishing/bank promotion."""
+    init_course_brain_db(db_path)
+    from schemas import MCQItem
+
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT qs.*, q.subject, q.topic, q.difficulty,
+                   COALESCE(qw.source_type, 'ai_generated') AS source_type,
+                   COALESCE(qi.evidence_status, 'evidence_missing') AS evidence_status,
+                   COALESCE(qi.provenance, 'ai_draft') AS provenance,
+                   COALESCE(qi.review_status, 'needs_review') AS review_status
+            FROM questions AS qs
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = qs.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE qs.question_id = ?
+            """,
+            (int(question_id),),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Question #{question_id} not found.")
+
+        MCQItem.model_validate(dict(row))
+
+        ev_rows = conn.execute(
+            "SELECT chunk_id, evidence_quote, verification_method FROM question_evidence WHERE question_id = ?",
+            (int(question_id),),
+        ).fetchall()
+        has_exact_verified = any(str(e["verification_method"]) == "exact_substring" for e in ev_rows)
+        requires_verified_receipt = str(row["source_type"]) in ("ai_grounded", "adaptive") or len(ev_rows) > 0
+
+        if requires_verified_receipt and not has_exact_verified and not allow_unverified:
+            raise ValueError(
+                f"Cannot approve Q#{question_id}: attached evidence quote could not be verified as an exact substring of its source chunk."
+            )
+
+        new_ev_status = (
+            "faculty_approved"
+            if (has_exact_verified or str(row["provenance"]) == "faculty" or allow_unverified)
+            else str(row["evidence_status"])
+        )
+        new_prov = "ai_verified" if has_exact_verified and str(row["provenance"]) == "ai_draft" else str(row["provenance"])
+        conn.execute(
+            """
+            UPDATE question_intelligence
+            SET review_status = 'approved',
+                evidence_status = ?,
+                provenance = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE question_id = ?
+            """,
+            (new_ev_status, new_prov, int(question_id)),
+        )
+        conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, 'approved', ?, ?)
+            """,
+            (
+                int(question_id),
+                int(row["quiz_id"]),
+                str(actor or "faculty"),
+                json.dumps({"evidence_status": new_ev_status, "has_verified_quote": has_exact_verified}),
+            ),
+        )
+        return {
+            "question_id": int(question_id),
+            "quiz_id": int(row["quiz_id"]),
+            "review_status": "approved",
+            "evidence_status": new_ev_status,
+        }
+
+
+def reject_question(
+    question_id: int,
+    *,
+    reason: str = "",
+    actor: str = "faculty",
+    db_path: str | Path | None = None,
+) -> bool:
+    """Mark a candidate question rejected and log an audit trail event."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT quiz_id FROM questions WHERE question_id = ?",
+            (int(question_id),),
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            """
+            UPDATE question_intelligence
+            SET review_status = 'rejected',
+                updated_at = CURRENT_TIMESTAMP
+            WHERE question_id = ?
+            """,
+            (int(question_id),),
+        )
+        conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, 'rejected', ?, ?)
+            """,
+            (int(question_id), int(row["quiz_id"]), str(actor or "faculty"), json.dumps({"reason": reason[:300]})),
+        )
+    return True
+
+
+def update_candidate_after_rewrite(
+    question_id: int,
+    *,
+    updated_question: Mapping[str, Any],
+    evidence_refs: list[Mapping[str, Any]],
+    evidence_status: str,
+    audit_report: Any,
+    duplicate_flag: str | None = None,
+    actor: str = "rewriter",
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Persist ONE controlled rewrite onto an unattempted draft question and re-record audit + receipt."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT qs.quiz_id,
+                   COALESCE(qw.status, 'published') AS workflow_status,
+                   COALESCE(qi.repair_count, 0) AS repair_count,
+                   (SELECT COUNT(*) FROM attempt_answers aa WHERE aa.question_id = qs.question_id) AS attempt_count
+            FROM questions AS qs
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = qs.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE qs.question_id = ?
+            """,
+            (int(question_id),),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Question #{question_id} not found.")
+        if str(row["workflow_status"]) == "published" or int(row["attempt_count"]) > 0:
+            raise ValueError("Cannot rewrite a published or attempted question in place.")
+        current_repairs = int(row["repair_count"])
+        if current_repairs >= 1:
+            raise ValueError("Controlled repair limit (1 rewrite) already reached for this candidate.")
+
+        new_repair_count = current_repairs + 1
+        rep_d = audit_report.model_dump() if hasattr(audit_report, "model_dump") else dict(audit_report)
+        a_score = float(rep_d.get("quality_score") or 0.0)
+        a_verdict = str(rep_d.get("verdict") or "revise")
+        a_mode = str(rep_d.get("audit_mode") or "RULE-BASED")
+        new_review_status = "rejected" if a_verdict == "reject" else "needs_review"
+        new_prov = "ai_verified" if (evidence_status == "evidence_verified" and a_verdict == "pass") else "ai_draft"
+
+        conn.execute(
+            """
+            UPDATE questions
+            SET question_text = ?, option_a = ?, option_b = ?, option_c = ?, option_d = ?,
+                correct_option = ?, explanation = ?
+            WHERE question_id = ?
+            """,
+            (
+                str(updated_question["question_text"]),
+                str(updated_question["option_a"]),
+                str(updated_question["option_b"]),
+                str(updated_question["option_c"]),
+                str(updated_question["option_d"]),
+                str(updated_question["correct_option"]),
+                str(updated_question["explanation"]),
+                int(question_id),
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE question_intelligence
+            SET repair_count = ?,
+                evidence_status = ?,
+                quality_score = ?,
+                audit_verdict = ?,
+                audit_mode = ?,
+                provenance = ?,
+                review_status = ?,
+                duplicate_flag = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE question_id = ?
+            """,
+            (
+                new_repair_count,
+                evidence_status,
+                a_score,
+                a_verdict,
+                a_mode,
+                new_prov,
+                new_review_status,
+                duplicate_flag,
+                int(question_id),
+            ),
+        )
+        conn.execute("DELETE FROM question_evidence WHERE question_id = ?", (int(question_id),))
+        for ev in evidence_refs:
+            cit_val = ev.get("provider_citations_json")
+            if cit_val is None:
+                cit_val = json.dumps(list(ev.get("provider_citations") or []))
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO question_evidence (
+                    question_id, chunk_id, evidence_quote, verification_method,
+                    support_explanation, provider_citations_json, source_locator
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(question_id),
+                    int(ev["chunk_id"]),
+                    str(ev["evidence_quote"]),
+                    str(ev.get("verification_method") or "fuzzy_token"),
+                    str(ev.get("support_explanation") or ""),
+                    str(cit_val),
+                    str(ev.get("source_locator") or ""),
+                ),
+            )
+        conn.execute(
+            """
+            INSERT INTO question_audits (
+                question_id, audit_mode, auditor_model, quality_score, verdict,
+                dimensions_json, deterministic_blockers_json, findings_json,
+                suggested_repair, pass_threshold, revise_threshold, repair_round
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(question_id),
+                a_mode,
+                str(rep_d.get("auditor_model") or "rule-based-v1"),
+                a_score,
+                a_verdict,
+                json.dumps(rep_d.get("dimensions") or []),
+                json.dumps(rep_d.get("deterministic_blockers") or []),
+                json.dumps(rep_d.get("findings") or []),
+                str(rep_d.get("suggested_repair") or ""),
+                float(rep_d.get("pass_threshold") or 75.0),
+                float(rep_d.get("revise_threshold") or 50.0),
+                new_repair_count,
+            ),
+        )
+        quiz_id = int(row["quiz_id"])
+        conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, 'rewritten', ?, ?)
+            """,
+            (
+                int(question_id),
+                quiz_id,
+                str(actor or "rewriter"),
+                json.dumps({"repair_count": new_repair_count, "evidence_status": evidence_status}),
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, 'audited', ?, ?)
+            """,
+            (
+                int(question_id),
+                quiz_id,
+                a_mode,
+                json.dumps({"quality_score": a_score, "verdict": a_verdict, "repair_round": new_repair_count}),
+            ),
+        )
+        return {
+            "question_id": int(question_id),
+            "quiz_id": quiz_id,
+            "repair_count": new_repair_count,
+            "evidence_status": evidence_status,
+            "audit_verdict": a_verdict,
+            "quality_score": a_score,
+            "review_status": new_review_status,
+        }
+
+
+def edit_question_versioned(
+    question_id: int,
+    *,
+    question_text: str,
+    option_a: str,
+    option_b: str,
+    option_c: str,
+    option_d: str,
+    correct_option: str,
+    explanation: str,
+    concept: str = "",
+    bloom_level: str = "Understand",
+    question_style: str = "Conceptual",
+    evidence_quote: str | None = None,
+    chunk_id: int | None = None,
+    support_explanation: str = "",
+    approve_after: bool = False,
+    actor: str = "faculty",
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Edit a draft question in place OR clone an immutable version when published/attempted."""
+    init_course_brain_db(db_path)
+    from schemas import MCQItem
+
+    validated = MCQItem.model_validate(
+        {
+            "question_text": question_text,
+            "option_a": option_a,
+            "option_b": option_b,
+            "option_c": option_c,
+            "option_d": option_d,
+            "correct_option": correct_option,
+            "explanation": explanation,
+        }
+    )
+
+    with get_conn(db_path) as conn:
+        orig = conn.execute(
+            """
+            SELECT qs.*, q.subject, q.topic, q.difficulty,
+                   COALESCE(qw.status, 'published') AS workflow_status,
+                   COALESCE(qw.source_type, 'ai_generated') AS source_type,
+                   COALESCE(qi.concept, q.topic) AS orig_concept,
+                   COALESCE(qi.bloom_level, 'Understand') AS orig_bloom,
+                   COALESCE(qi.tags_json, '[]') AS tags_json,
+                   COALESCE(qi.provenance, 'faculty') AS orig_provenance,
+                   COALESCE(qi.question_style, 'Conceptual') AS orig_style,
+                   COALESCE(qi.evidence_status, 'evidence_missing') AS orig_ev_status,
+                   COALESCE(qi.style_example_ids_json, '[]') AS style_example_ids_json,
+                   (SELECT COUNT(*) FROM attempt_answers aa WHERE aa.question_id = qs.question_id) AS attempt_count
+            FROM questions AS qs
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = qs.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE qs.question_id = ?
+            """,
+            (int(question_id),),
+        ).fetchone()
+        if orig is None:
+            raise ValueError(f"Question #{question_id} not found.")
+
+        existing_ev = conn.execute(
+            """
+            SELECT chunk_id, evidence_quote, verification_method, support_explanation,
+                   provider_citations_json, source_locator
+            FROM question_evidence
+            WHERE question_id = ?
+            ORDER BY chunk_id ASC
+            """,
+            (int(question_id),),
+        ).fetchall()
+
+        chosen_chunk_id = chunk_id if chunk_id is not None else (int(existing_ev[0]["chunk_id"]) if existing_ev else None)
+        chosen_quote = (
+            evidence_quote.strip()
+            if evidence_quote is not None
+            else (str(existing_ev[0]["evidence_quote"]) if existing_ev else "")
+        )
+        chosen_support = support_explanation or (str(existing_ev[0]["support_explanation"]) if existing_ev else "")
+        chosen_locator = str(existing_ev[0]["source_locator"]) if existing_ev else ""
+
+        verified_quote = False
+        new_method = "fuzzy_token"
+        new_ev_status = str(orig["orig_ev_status"])
+        if chosen_chunk_id is not None and chosen_quote:
+            chunk_row = conn.execute(
+                "SELECT content, source_locator FROM source_chunks WHERE chunk_id = ?",
+                (int(chosen_chunk_id),),
+            ).fetchone()
+            if chunk_row is not None:
+                chosen_locator = chosen_locator or str(chunk_row["source_locator"] or "")
+                if _normalize_for_match(chosen_quote) in _normalize_for_match(chunk_row["content"]):
+                    verified_quote = True
+                    new_method = "exact_substring"
+                    new_ev_status = "faculty_approved" if approve_after else "evidence_verified"
+                else:
+                    new_method = "fuzzy_token"
+                    new_ev_status = "evidence_failed"
+            else:
+                new_ev_status = "evidence_missing"
+        elif str(orig["source_type"]) == "ai_grounded":
+            new_ev_status = "evidence_missing"
+        elif str(orig["orig_provenance"]) == "faculty" or str(orig["source_type"]) in ("manual", "bank_import"):
+            new_ev_status = "faculty_approved" if approve_after else str(orig["orig_ev_status"])
+
+        if approve_after and str(orig["source_type"]) == "ai_grounded" and not verified_quote:
+            raise ValueError(
+                "Cannot approve edited grounded question until its evidence quote is a verified exact substring of the cited source chunk."
+            )
+
+        is_immutable = str(orig["workflow_status"]) != "draft" or int(orig["attempt_count"]) > 0
+        final_concept = concept.strip() or str(orig["orig_concept"])
+        final_bloom = bloom_level or str(orig["orig_bloom"])
+        final_style = question_style or str(orig["orig_style"])
+        new_review_status = "approved" if approve_after else "needs_review"
+
+        if not is_immutable:
+            conn.execute(
+                """
+                UPDATE questions
+                SET question_text = ?, option_a = ?, option_b = ?, option_c = ?, option_d = ?,
+                    correct_option = ?, explanation = ?
+                WHERE question_id = ?
+                """,
+                (
+                    validated.question_text,
+                    validated.option_a,
+                    validated.option_b,
+                    validated.option_c,
+                    validated.option_d,
+                    validated.correct_option,
+                    validated.explanation,
+                    int(question_id),
+                ),
+            )
+            new_prov = str(orig["orig_provenance"])
+            if not approve_after and not verified_quote:
+                new_prov = "ai_draft" if str(orig["orig_provenance"]) == "ai_verified" else str(orig["orig_provenance"])
+            conn.execute(
+                """
+                UPDATE question_intelligence
+                SET concept = ?, bloom_level = ?, question_style = ?,
+                    evidence_status = ?, review_status = ?, provenance = ?,
+                    audit_verdict = CASE WHEN ? THEN audit_verdict ELSE NULL END,
+                    quality_score = CASE WHEN ? THEN quality_score ELSE NULL END,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE question_id = ?
+                """,
+                (
+                    final_concept,
+                    final_bloom,
+                    final_style,
+                    new_ev_status,
+                    new_review_status,
+                    new_prov,
+                    1 if approve_after else 0,
+                    1 if approve_after else 0,
+                    int(question_id),
+                ),
+            )
+            if chosen_chunk_id is not None and chosen_quote:
+                conn.execute("DELETE FROM question_evidence WHERE question_id = ?", (int(question_id),))
+                conn.execute(
+                    """
+                    INSERT INTO question_evidence (
+                        question_id, chunk_id, evidence_quote, verification_method,
+                        support_explanation, source_locator
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(question_id),
+                        int(chosen_chunk_id),
+                        chosen_quote,
+                        new_method,
+                        chosen_support,
+                        chosen_locator,
+                    ),
+                )
+            quiz_id = int(orig["quiz_id"])
+            conn.execute(
+                """
+                INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                VALUES (?, ?, 'faculty_edited', ?, ?)
+                """,
+                (int(question_id), quiz_id, str(actor), json.dumps({"in_place": True, "evidence_status": new_ev_status})),
+            )
+            if approve_after:
+                conn.execute(
+                    """
+                    INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+                    VALUES (?, ?, 'approved', ?, ?)
+                    """,
+                    (int(question_id), quiz_id, str(actor), json.dumps({"via": "edit_then_approve"})),
+                )
+            return {
+                "action": "updated_in_place",
+                "question_id": int(question_id),
+                "quiz_id": quiz_id,
+                "supersedes_question_id": None,
+                "evidence_status": new_ev_status,
+                "review_status": new_review_status,
+            }
+
+        # Immutable historical/published clone path: never mutate attempted or published rows!
+        target_wf_status = "bank" if new_review_status == "approved" else "draft"
+        target_src_type = str(orig["source_type"]) if str(orig["source_type"]) != "seed" else "bank_import"
+        rev_quiz_cur = conn.execute(
+            "INSERT INTO quizzes (subject, topic, difficulty) VALUES (?, ?, ?)",
+            (str(orig["subject"]), str(orig["topic"]), str(orig["difficulty"])),
+        )
+        new_quiz_id = int(rev_quiz_cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO generation_logs (quiz_id, mode, model_used, validation_status, latency_ms, raw_json)
+            VALUES (?, 'MOCK_MODE', 'faculty-revision', 'VALIDATED', 0, ?)
+            """,
+            (new_quiz_id, json.dumps({"supersedes_question_id": int(question_id), "actor": actor})),
+        )
+        conn.execute(
+            """
+            INSERT INTO quiz_workflow (quiz_id, status, quiz_code, source_type)
+            VALUES (?, ?, NULL, ?)
+            """,
+            (new_quiz_id, target_wf_status, target_src_type),
+        )
+        q_cur = conn.execute(
+            """
+            INSERT INTO questions (
+                quiz_id, question_text, option_a, option_b, option_c, option_d, correct_option, explanation
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_quiz_id,
+                validated.question_text,
+                validated.option_a,
+                validated.option_b,
+                validated.option_c,
+                validated.option_d,
+                validated.correct_option,
+                validated.explanation,
+            ),
+        )
+        new_qid = int(q_cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO question_intelligence (
+                question_id, concept, bloom_level, tags_json, provenance,
+                quality_score, review_status, prompt_version, generator_model,
+                source_reference, style_example_ids_json, evidence_status,
+                question_style, supersedes_question_id
+            ) VALUES (?, ?, ?, ?, 'faculty', NULL, ?, 'revision-v1', 'faculty-revision', ?, ?, ?, ?, ?)
+            """,
+            (
+                new_qid,
+                final_concept,
+                final_bloom,
+                str(orig["tags_json"]),
+                new_review_status,
+                f"Supersedes Q#{int(question_id)}",
+                str(orig["style_example_ids_json"]),
+                new_ev_status,
+                final_style,
+                int(question_id),
+            ),
+        )
+        if chosen_chunk_id is not None and chosen_quote:
+            conn.execute(
+                """
+                INSERT INTO question_evidence (
+                    question_id, chunk_id, evidence_quote, verification_method,
+                    support_explanation, source_locator
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_qid,
+                    int(chosen_chunk_id),
+                    chosen_quote,
+                    new_method,
+                    chosen_support,
+                    chosen_locator,
+                ),
+            )
+        conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, 'cloned_version', ?, ?)
+            """,
+            (
+                new_qid,
+                new_quiz_id,
+                str(actor),
+                json.dumps({"supersedes_question_id": int(question_id), "reason": "immutable_history_preservation"}),
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO question_receipt_events (question_id, quiz_id, event_type, actor, detail_json)
+            VALUES (?, ?, 'cloned_version', ?, ?)
+            """,
+            (
+                int(question_id),
+                int(orig["quiz_id"]),
+                str(actor),
+                json.dumps({"superseded_by_question_id": new_qid}),
+            ),
+        )
+        return {
+            "action": "cloned",
+            "question_id": new_qid,
+            "quiz_id": new_quiz_id,
+            "supersedes_question_id": int(question_id),
+            "evidence_status": new_ev_status,
+            "review_status": new_review_status,
+        }
+
+
+def get_receipts_queue(
+    *,
+    quiz_id: int | None = None,
+    review_status: str = "All",
+    evidence_status: str = "All",
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return questions enriched with Receipt state, latest AuditReport, and source chunk context."""
+    init_course_brain_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if quiz_id is not None:
+        clauses.append("qs.quiz_id = ?")
+        params.append(int(quiz_id))
+    if review_status and review_status != "All":
+        clauses.append("COALESCE(qi.review_status, 'needs_review') = ?")
+        params.append(review_status)
+    if evidence_status and evidence_status != "All":
+        clauses.append("COALESCE(qi.evidence_status, 'evidence_missing') = ?")
+        params.append(evidence_status)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                qs.*,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                q.created_at AS quiz_created_at,
+                COALESCE(qw.status, 'published') AS workflow_status,
+                COALESCE(qw.source_type, 'ai_generated') AS source_type,
+                qw.quiz_code AS wf_quiz_code,
+                COALESCE(qi.concept, q.topic) AS concept,
+                COALESCE(qi.bloom_level, 'Understand') AS bloom_level,
+                COALESCE(qi.tags_json, '[]') AS tags_json,
+                COALESCE(qi.provenance, 'ai_draft') AS provenance,
+                qi.quality_score,
+                COALESCE(qi.review_status, 'needs_review') AS review_status,
+                COALESCE(qi.prompt_version, 'v1') AS prompt_version,
+                COALESCE(qi.generator_model, '') AS generator_model,
+                COALESCE(qi.source_reference, '') AS source_reference,
+                qi.duplicate_flag,
+                COALESCE(qi.repair_count, 0) AS repair_count,
+                COALESCE(qi.style_example_ids_json, '[]') AS style_example_ids_json,
+                COALESCE(qi.evidence_status, 'evidence_missing') AS evidence_status,
+                qi.audit_verdict,
+                qi.audit_mode,
+                COALESCE(qi.question_style, 'Conceptual') AS question_style,
+                qi.supersedes_question_id,
+                (SELECT COUNT(*) FROM attempt_answers aa WHERE aa.question_id = qs.question_id) AS attempt_count
+            FROM questions AS qs
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            {where_sql}
+            ORDER BY qs.quiz_id DESC, qs.question_id ASC
+            """,
+            tuple(params),
+        ).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            qid = int(item["question_id"])
+            try:
+                item["tags"] = json.loads(str(item.get("tags_json") or "[]"))
+            except (json.JSONDecodeError, TypeError):
+                item["tags"] = []
+            try:
+                item["style_example_ids"] = json.loads(str(item.get("style_example_ids_json") or "[]"))
+            except (json.JSONDecodeError, TypeError):
+                item["style_example_ids"] = []
+
+            ev_rows = conn.execute(
+                """
+                SELECT
+                    qe.*,
+                    sc.document_id,
+                    sc.page_number,
+                    sc.section_title,
+                    sc.source_locator AS chunk_locator,
+                    sc.content AS chunk_content,
+                    sd.original_filename,
+                    sd.file_type,
+                    sd.ingestion_status
+                FROM question_evidence AS qe
+                INNER JOIN source_chunks AS sc ON sc.chunk_id = qe.chunk_id
+                INNER JOIN source_documents AS sd ON sd.document_id = sc.document_id
+                WHERE qe.question_id = ?
+                ORDER BY sc.chunk_index ASC
+                """,
+                (qid,),
+            ).fetchall()
+            ev_list: list[dict[str, Any]] = []
+            for ev in ev_rows:
+                ev_d = dict(ev)
+                try:
+                    ev_d["provider_citations"] = json.loads(str(ev_d.get("provider_citations_json") or "[]"))
+                except (json.JSONDecodeError, TypeError):
+                    ev_d["provider_citations"] = []
+                ev_list.append(ev_d)
+            item["evidence_list"] = ev_list
+
+            audit_row = conn.execute(
+                """
+                SELECT * FROM question_audits
+                WHERE question_id = ?
+                ORDER BY audit_id DESC
+                LIMIT 1
+                """,
+                (qid,),
+            ).fetchone()
+            if audit_row is not None:
+                a_d = dict(audit_row)
+                for src_k, dst_k in (
+                    ("dimensions_json", "dimensions"),
+                    ("deterministic_blockers_json", "deterministic_blockers"),
+                    ("findings_json", "findings"),
+                ):
+                    try:
+                        a_d[dst_k] = json.loads(str(a_d.get(src_k) or "[]"))
+                    except (json.JSONDecodeError, TypeError):
+                        a_d[dst_k] = []
+                item["latest_audit"] = a_d
+            else:
+                item["latest_audit"] = None
+            results.append(item)
+    return results
+
+
+def get_question_receipt_detail(
+    question_id: int,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Return full receipt details, audit history, style examples, and event timeline for one question."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        row = conn.execute("SELECT quiz_id FROM questions WHERE question_id = ?", (int(question_id),)).fetchone()
+        if row is None:
+            return None
+        quiz_id = int(row["quiz_id"])
+    queue = get_receipts_queue(quiz_id=quiz_id, db_path=db_path)
+    target = next((item for item in queue if int(item["question_id"]) == int(question_id)), None)
+    if target is None:
+        return None
+    with get_conn(db_path) as conn:
+        audits = conn.execute(
+            "SELECT * FROM question_audits WHERE question_id = ? ORDER BY audit_id ASC",
+            (int(question_id),),
+        ).fetchall()
+        audit_hist: list[dict[str, Any]] = []
+        for a in audits:
+            ad = dict(a)
+            for src_k, dst_k in (
+                ("dimensions_json", "dimensions"),
+                ("deterministic_blockers_json", "deterministic_blockers"),
+                ("findings_json", "findings"),
+            ):
+                try:
+                    ad[dst_k] = json.loads(str(ad.get(src_k) or "[]"))
+                except (json.JSONDecodeError, TypeError):
+                    ad[dst_k] = []
+            audit_hist.append(ad)
+        target["audit_history"] = audit_hist
+        style_ids = list(target.get("style_example_ids") or [])
+        if style_ids:
+            placeholders = ",".join("?" for _ in style_ids)
+            srows = conn.execute(
+                f"""
+                SELECT qs.question_id, qs.question_text, q.subject, q.topic, q.difficulty
+                FROM questions qs
+                INNER JOIN quizzes q ON q.quiz_id = qs.quiz_id
+                WHERE qs.question_id IN ({placeholders})
+                """,
+                tuple(style_ids),
+            ).fetchall()
+            target["style_examples"] = [dict(sr) for sr in srows]
+        else:
+            target["style_examples"] = []
+    target["events"] = get_receipt_events(question_id=question_id, db_path=db_path)
+    return target
+
+
+def get_receipt_events(
+    *,
+    quiz_id: int | None = None,
+    question_id: int | None = None,
+    limit: int = 100,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return provenance and approval timeline events ordered newest first."""
+    init_course_brain_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if quiz_id is not None:
+        clauses.append("quiz_id = ?")
+        params.append(int(quiz_id))
+    if question_id is not None:
+        clauses.append("question_id = ?")
+        params.append(int(question_id))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min(int(limit), 500)))
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM question_receipt_events
+            {where_sql}
+            ORDER BY event_id DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["detail"] = json.loads(str(d.get("detail_json") or "{}"))
+        except (json.JSONDecodeError, TypeError):
+            d["detail"] = {}
+        d["created_at_local"] = to_local(d.get("created_at"))
+        out.append(d)
+    return out
+
+
+def get_approved_style_candidates(
+    subject: str,
+    *,
+    limit: int = 40,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return approved bank/published questions for a subject to select few-shot style examples."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT qs.question_id, qs.question_text, qs.option_a, qs.option_b, qs.option_c, qs.option_d,
+                   qs.correct_option, qs.explanation, q.subject, q.topic, q.difficulty,
+                   COALESCE(qi.concept, q.topic) AS concept,
+                   COALESCE(qi.bloom_level, 'Understand') AS bloom_level
+            FROM questions AS qs
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE LOWER(q.subject) = LOWER(?)
+              AND COALESCE(qi.review_status, 'approved') = 'approved'
+              AND COALESCE(qw.status, 'published') IN ('published', 'bank')
+            ORDER BY CASE WHEN COALESCE(qw.status, 'published') = 'bank' THEN 0 ELSE 1 END, qs.question_id DESC
+            LIMIT ?
+            """,
+            (subject.strip(), max(1, min(int(limit), 100))),
+        ).fetchall()
+    return [dict(r) for r in rows]
+

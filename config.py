@@ -29,6 +29,8 @@ _DEFAULT_EMBEDDING_MODEL = ""
 _DEFAULT_EMBEDDING_TIMEOUT_S = 30.0
 _DEFAULT_OFFLINE_EMBED_DIMS = 256
 _DEFAULT_MAX_UPLOAD_MB = 15
+_DEFAULT_AUDIT_PASS_THRESHOLD = 75.0
+_DEFAULT_AUDIT_REVISE_THRESHOLD = 50.0
 
 _PLACEHOLDER_KEYS = frozenset(
     {
@@ -274,7 +276,7 @@ def redact_secret(text: str, api_key: str | None = None) -> str:
     keys_to_scrub: list[str] = []
     if api_key is not None and api_key.strip():
         keys_to_scrub.append(api_key.strip())
-    for env_key in (get_llm_api_key(), get_embedding_api_key()):
+    for env_key in (get_llm_api_key(), get_embedding_api_key(), get_auditor_api_key()):
         if env_key and env_key not in keys_to_scrub:
             keys_to_scrub.append(env_key)
     for secret in keys_to_scrub:
@@ -403,3 +405,61 @@ def validate_embedding_config(cfg: dict[str, Any] | None = None) -> list[str]:
 def has_live_embeddings() -> bool:
     """Return True only when dedicated embedding endpoint credentials & model are valid."""
     return len(validate_embedding_config()) == 0
+
+
+def get_auditor_api_key() -> str:
+    """Read dedicated auditor key or fall back cleanly to configured LLM_API_KEY."""
+    explicit = os.getenv("AUDITOR_API_KEY", "").strip()
+    if explicit:
+        return explicit
+    return get_llm_api_key()
+
+
+def get_auditor_llm_config() -> dict[str, Any]:
+    """Return independent auditor LLM configuration (distinct model/provider when configured)."""
+    api_key = get_auditor_api_key()
+    base_url = os.getenv("AUDITOR_BASE_URL", "").strip() or get_llm_base_url()
+    model = os.getenv("AUDITOR_MODEL", "").strip() or get_llm_model()
+    raw_timeout = os.getenv("AUDITOR_TIMEOUT_S", "").strip()
+    timeout_s = _parse_timeout(raw_timeout) if raw_timeout else get_llm_timeout_s()
+    has_distinct = bool(
+        os.getenv("AUDITOR_API_KEY", "").strip()
+        or os.getenv("AUDITOR_BASE_URL", "").strip()
+        or os.getenv("AUDITOR_MODEL", "").strip()
+    )
+    return {
+        "api_key": api_key,
+        "base_url": base_url,
+        "model": model,
+        "timeout_s": timeout_s,
+        "provider_name": infer_provider_name(base_url),
+        "distinct_from_generator": has_distinct,
+    }
+
+
+def has_live_auditor() -> bool:
+    """Return True only when auditor endpoint key, URL, and model pass validation."""
+    return len(validate_llm_config(get_auditor_llm_config())) == 0
+
+
+def get_audit_pass_threshold() -> float:
+    """Minimum quality score (0-100) required for an auditor `pass` verdict."""
+    raw = os.getenv("AUDIT_PASS_THRESHOLD", "").strip()
+    if raw:
+        try:
+            return max(40.0, min(95.0, float(raw)))
+        except ValueError:
+            return _DEFAULT_AUDIT_PASS_THRESHOLD
+    return _DEFAULT_AUDIT_PASS_THRESHOLD
+
+
+def get_audit_revise_threshold() -> float:
+    """Minimum score before an audited candidate drops from `revise` to `reject`."""
+    raw = os.getenv("AUDIT_REVISE_THRESHOLD", "").strip()
+    if raw:
+        try:
+            val = max(10.0, min(80.0, float(raw)))
+            return min(val, get_audit_pass_threshold() - 5.0)
+        except ValueError:
+            return _DEFAULT_AUDIT_REVISE_THRESHOLD
+    return _DEFAULT_AUDIT_REVISE_THRESHOLD

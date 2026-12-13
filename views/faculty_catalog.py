@@ -13,12 +13,15 @@ import streamlit as st
 
 import db
 from seed_db import seed_database
+from pydantic import ValidationError
 from styles import (
     render_alert,
     render_kpi_card,
     render_kpi_grid,
     render_page_header,
+    render_provenance_badge,
     render_question_card,
+    render_receipt_badge,
     render_status_pill,
 )
 from views.faculty_builder import add_question_to_draft
@@ -241,18 +244,39 @@ def render_question_bank() -> None:
         qid_pk = int(item["question_id"])
         prov = str(item.get("provenance") or "faculty")
         rev_stat = str(item.get("review_status") or "approved")
+        ev_stat = str(item.get("evidence_status") or "evidence_missing")
         ev_cnt = int(item.get("evidence_count") or 0)
+        q_score = item.get("quality_score")
+        aud_mode = str(item.get("audit_mode") or "")
         dup_flag = str(item.get("duplicate_flag") or "")
         bloom_lvl = str(item.get("bloom_level") or "Understand")
+        attempt_cnt = int(item.get("attempt_count") or 0)
+        wf_stat = str(item.get("workflow_status") or "published")
+        supersedes = item.get("supersedes_question_id")
+
         with st.container(border=True):
+            score_pill = (
+                render_status_pill(
+                    f"Quality: {float(q_score):.1f}/100 ({aud_mode or 'AUDITED'})",
+                    kind="valid" if float(q_score) >= 75.0 else "warn",
+                )
+                if q_score is not None
+                else render_status_pill("Quality: Unaudited", kind="slate")
+            )
             st.markdown(
                 f'<div class="oa-pill-row" style="margin-bottom:6px;">'
-                f"{render_status_pill(f'Provenance: {prov}', kind='info')} "
-                f"{render_status_pill(f'Review: {rev_stat}', kind='valid' if rev_stat == 'approved' else 'warn')} "
+                f"{render_provenance_badge(prov, rev_stat)} "
+                f"{render_receipt_badge(ev_stat, rev_stat)} "
+                f"{score_pill} "
                 f"{render_status_pill(f'Bloom: {bloom_lvl}', kind='live')} "
                 + (
                     render_status_pill(f"{ev_cnt} Receipt(s)", kind="valid")
                     if ev_cnt > 0
+                    else ""
+                )
+                + (
+                    render_status_pill(f"Supersedes Q#{supersedes}", kind="info")
+                    if supersedes
                     else ""
                 )
                 + (
@@ -274,11 +298,21 @@ def render_question_bank() -> None:
                 ),
                 unsafe_allow_html=True,
             )
-            b1, b2 = st.columns([1.6, 1.0], vertical_alignment="center")
+            b1, b2, b3 = st.columns([1.4, 0.9, 0.9], vertical_alignment="center")
             with b1:
                 src_ref = f" · Ref: `{item['source_reference']}`" if item.get("source_reference") else ""
-                st.caption(f"Source: `{item['quiz_code']}` · {item['subject']} — {item['topic']}{src_ref}")
+                att_note = f" · {attempt_cnt} attempt(s) preserved" if attempt_cnt > 0 else ""
+                st.caption(f"Source: `{item['quiz_code']}` ({wf_stat}) · {item['subject']} — {item['topic']}{src_ref}{att_note}")
             with b2:
+                edit_open_key = f"qbank_edit_open_{qid_pk}"
+                if st.button(
+                    "Close Editor" if st.session_state.get(edit_open_key) else "Safe Edit (Versioned)",
+                    key=f"qbank_safe_edit_btn_{qid_pk}",
+                    width="stretch",
+                ):
+                    st.session_state[edit_open_key] = not bool(st.session_state.get(edit_open_key, False))
+                    st.rerun()
+            with b3:
                 st.button(
                     "Copy to New Quiz Draft",
                     key=f"qbank_copy_{qid_pk}",
@@ -288,6 +322,53 @@ def render_question_bank() -> None:
                         _nav_faculty("Create Quiz"),
                     ),
                 )
+
+            if st.session_state.get(f"qbank_edit_open_{qid_pk}", False):
+                is_imm = wf_stat != "draft" or attempt_cnt > 0
+                with st.form(key=f"qbank_edit_form_{qid_pk}"):
+                    st.caption(
+                        "Published/attempted items are NEVER overwritten in place — saving creates a NEW versioned question record (`supersedes_question_id`)."
+                        if is_imm
+                        else "Draft unattempted question: updates draft cleanly and resets review unless re-approved."
+                    )
+                    nq_text = st.text_area("Question Text", value=str(item["question_text"]), height=70)
+                    ec1, ec2 = st.columns(2)
+                    with ec1:
+                        na = st.text_input("Option A", value=str(item["option_a"]))
+                        nc = st.text_input("Option C", value=str(item["option_c"]))
+                    with ec2:
+                        nb = st.text_input("Option B", value=str(item["option_b"]))
+                        nd = st.text_input("Option D", value=str(item["option_d"]))
+                    nk1, nk2 = st.columns([0.6, 1.8])
+                    with nk1:
+                        nkey = st.selectbox(
+                            "Correct Option",
+                            options=["A", "B", "C", "D"],
+                            index=["A", "B", "C", "D"].index(str(item["correct_option"]).upper()),
+                        )
+                    with nk2:
+                        nexp = st.text_input("Explanation", value=str(item["explanation"]))
+                    if st.form_submit_button("Save Versioned Revision", type="primary"):
+                        try:
+                            res_ver = db.edit_question_versioned(
+                                qid_pk,
+                                question_text=nq_text,
+                                option_a=na,
+                                option_b=nb,
+                                option_c=nc,
+                                option_d=nd,
+                                correct_option=nkey,
+                                explanation=nexp,
+                                approve_after=(str(item.get("source_type") or "") != "ai_grounded"),
+                                actor="faculty",
+                            )
+                            st.session_state[f"qbank_edit_open_{qid_pk}"] = False
+                            st.toast(
+                                f"Saved versioned revision (`{res_ver['action']}` -> Q#{res_ver['question_id']})."
+                            )
+                            st.rerun()
+                        except (ValidationError, ValueError, sqlite3.Error) as exc:
+                            st.error(str(exc))
 
 
 def render_my_quizzes() -> None:

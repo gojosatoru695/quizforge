@@ -14,9 +14,11 @@ QuizForge AI separates educator authoring/analytics from learner assessment work
 
 ### Faculty Portal (`views/faculty_portal.py` — 8 Workspaces)
 1. **Overview (`views/faculty_catalog.py`):** Assessment metrics (`Active Quizzes`, `Total Questions`, `Student Attempts`, `Cohort Average`), most-attempted quizzes, lowest-accuracy topics, and one-click actions to create or review quizzes.
-2. **Create Quiz (`views/faculty_builder.py`):** Dual authoring workflow combining:
+2. **Create Quiz (`views/faculty_builder.py` & `views/receipts.py`):** Four cohesive authoring & approval tabs:
    - **AI Quiz Generator:** Create `5`–`10` `Easy` or `Medium` MCQs from 5 quick-fill presets (**Python Basics**, **SQL Fundamentals**, **Data Structures**, **Operating Systems**, **LLM Fundamentals**) or any custom topic, inspect Pydantic v2 schemas/JSON live, edit any generated item in a structured review draft before saving, or reset cleanly.
+   - **Course-Grounded (Receipts):** Retrieve supporting Course Brain chunks (whole course or selected source documents), specify optional **Bloom Level** and **Question Style**, inject up to 3 nearest non-duplicate approved bank items purely as **few-shot style examples**, verify every `evidence_quote` via normalized exact-substring matching (`exact_substring`), run a separate 10-dimension **Independent Question Auditor** with at most **1 controlled rewrite pass**, and save candidates into an explicit `draft` approval queue.
    - **Manual Quiz Builder:** Author custom MCQs question-by-question (`title/subject`, `topic`, optional `description`, `difficulty`) with add, edit, duplicate, move up/down reorder, delete, live student-style preview toggle, per-item Pydantic validation, and one-click publish generating deterministic join codes (`QF-00001`, `QF-00012`, …).
+   - **Receipts & Approval (`views/receipts.py`):** Inspect highlighted verbatim source quotes directly inside chunk excerpts (`<mark>`), 10-dimension audit scores, provenance/receipt badges, **Approve**, **Edit then approve** (immutable cloning on published/attempted questions), **Request one rewrite** (`repair_count <= 1`), **Reject**, and **Publish Approved Quiz** (strictly refusing unapproved or unverified items).
 3. **Course Brain (`views/course_brain.py` + `services/`):**
    - **Course Materials:** Ingest `PDF` (PyMuPDF page-by-page), `DOCX` (paragraphs + tables), `PPTX` (slide-by-slide preserving slide numbers), `TXT`, `Markdown`, `CSV`, `JSON`, and `XLSX` (worksheet name + row ranges) with configurable upload limits (`COURSE_MAX_UPLOAD_MB`), SHA-256 deduplication, heading/page-aware overlapping chunking, hybrid **SQLite FTS5 + NumPy Vector** indexing, and `ON DELETE RESTRICT` evidence protection (archive safely without breaking published question citations).
    - **Question Bank Import:** Validate `.csv`, `.xlsx`, or `.json` rows independently via Pydantic (`BankImportRow`), accept valid rows cleanly into `quiz_workflow.status='bank'` containers, flag near-duplicates (`needs_review`) without silently merging, skip exact duplicates, download sample templates, or run optional Live-LLM candidate extraction over PDF chunks (`unapproved`).
@@ -44,6 +46,12 @@ QuizForge AI separates educator authoring/analytics from learner assessment work
 - **Supported Upload Types (`services/document_ingestion.py`):** `.pdf` (`pymupdf`), `.docx` (`python-docx`), `.pptx` (`python-pptx`), `.xlsx` (`openpyxl`), `.txt`, `.md`, `.csv`, `.json` (enforcing configurable `COURSE_MAX_UPLOAD_MB`).
 - **Scanned / Image-Only PDF Limitation:** OCR is intentionally disabled in this milestone. Scanned/image-only PDF pages report `no extractable text` cleanly; partial PDFs receive `ingestion_status = 'partial'`, and all-blank PDFs receive `failed` without inventing text.
 - **Offline Retrieval (`OFFLINE LEXICAL` vs Neural Embeddings):** When `EMBEDDING_API_KEY` / `EMBEDDING_MODEL` are not explicitly set (kept strictly separate from chat `LLM_API_KEY`), QuizForge AI runs **SQLite FTS5 BM25 + deterministic NumPy hashed TF-IDF vectors (`256d`)** fused via Reciprocal Rank Fusion. Hashed TF-IDF is a lexical approximation (not a semantic substitute for neural embeddings), and vectors from incompatible models/dimensions are never mixed.
+
+### Receipts Verification, Quality Auditor & Approval Rules (`services/evidence_service.py`, `services/question_auditor.py`)
+- **Verbatim Quote Verification:** Every grounded candidate's `evidence_quote` is verified against stored `source_chunks.content` using normalized case- and whitespace-collapsed exact-substring matching (`exact_substring`, minimum `12` chars). Fabricated or unverified quotes fail cleanly (`Evidence check failed`), missing chunks report `Evidence missing`, and native provider citations are stored separately only when genuinely returned by the SDK.
+- **Independent Audit Modes (`AI_AUDITED` vs `RULE-BASED`):** Live independent auditing uses `AUDITOR_API_KEY` / `AUDITOR_BASE_URL` / `AUDITOR_MODEL` (falling back to primary `LLM_*` only if configured). Offline or fallback execution is strictly labeled **`RULE-BASED`** (never masquerading as AI-audited).
+- **Deterministic Score & Thresholds:** Quality scores (`0`–`100`) are computed deterministically across 10 weighted dimensions. Default thresholds in `.env.example` are **`AUDIT_PASS_THRESHOLD=75.0`** and **`AUDIT_REVISE_THRESHOLD=50.0`**. Deterministic blockers (invalid schema, duplicate options, duplicate stems, missing/unverified quotes) automatically block passing scores and `"pass"` verdicts.
+- **Receipt & Provenance Badges:** Receipt states are `Evidence missing`, `Evidence check failed`, `Evidence verified`, and `Faculty approved`; Provenance states are `Bank`, `AI Draft`, `AI Verified`, and `Faculty Approved`. Explicit faculty approval is required before `publish_draft_quiz()` exposes any grounded draft to the Student Portal, and editing published/attempted questions clones a new version (`supersedes_question_id`) to keep attempt history immutable.
 
 ---
 
@@ -73,11 +81,15 @@ ai-quiz-generator/
 │   ├── vector_store.py           # SQLite float32 BLOB storage & strict model/dim isolation
 │   ├── retrieval_service.py      # Hybrid SQLite FTS5 + Vector RRF search with lexical fallback
 │   ├── question_bank_import.py   # Row-level CSV/XLSX/JSON bank importer, dupes & optional PDF proposal
-│   └── knowledge_galaxy.py       # PCA 2D projection, coverage heatmap, duplicate clusters & Fill-This-Gap
+│   ├── knowledge_galaxy.py       # PCA 2D projection, coverage heatmap, duplicate clusters & Fill-This-Gap
+│   ├── evidence_service.py       # Normalized exact-substring quote verification, highlights & style examples
+│   ├── question_auditor.py       # 10-dimension weighted quality auditor (AI_AUDITED / RULE-BASED + blockers)
+│   └── grounded_generator.py     # Shared grounded generator, untrusted evidence prompts & 1-rewrite loop
 ├── views/
 │   ├── role_gate.py              # Welcome & Faculty/Student Portal selection gate
 │   ├── faculty_portal.py         # Faculty 8-section sidebar, Dr. Ananya Rao profile & LLM controls
-│   ├── faculty_builder.py        # AI Quiz Generator draft studio + Manual Quiz Builder
+│   ├── faculty_builder.py        # AI Generator, Course-Grounded (Receipts) & Manual Builder
+│   ├── receipts.py               # Receipts & Approval queue (quote highlight, audit rubric, immutable edit)
 │   ├── course_brain.py           # Course Materials, Question Bank Import, Knowledge Galaxy & Retrieval Inspector
 │   ├── faculty_catalog.py        # Faculty Overview, Question Bank, My Quizzes & Assignments
 │   ├── student_portal.py         # Student 6-section sidebar, learner switcher, Home/Discover/Progress
@@ -145,7 +157,7 @@ Open `http://localhost:8501` in your browser, start at **Welcome to QuizForge AI
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-Current verified run: **130 passed** across `13` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
+Current verified run: **135 passed** across `14` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
 
 ---
 

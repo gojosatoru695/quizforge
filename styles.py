@@ -191,6 +191,9 @@ _ADDITIVE_CSS = """
 .oa-portal-list { margin: 0; padding-left: 18px; color: var(--muted); font-size: .86rem; line-height: 1.65; }
 .oa-sidebar-profile { background: rgba(255, 255, 255, .03); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin: 8px 0 10px 0; }
 .oa-code-chip { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 8px; background: rgba(99, 102, 241, .16); border: 1px solid rgba(99, 102, 241, .45); color: #C7D2FE; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: .84rem; font-weight: 700; letter-spacing: .04em; }
+.oa-chunk-excerpt { background: #0B1220; border: 1px solid rgba(99, 102, 241, .30); border-radius: 10px; padding: 12px 14px; font-size: .86rem; line-height: 1.58; color: #CBD5E1; margin-top: 8px; white-space: pre-wrap; word-break: break-word; }
+.oa-quote-hl { background: rgba(16, 185, 129, .24); color: #ECFDF5; border-bottom: 2px solid #10B981; border-radius: 4px; padding: 1px 4px; font-weight: 600; }
+.oa-audit-box { background: #0E1525; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-top: 10px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
 </style>
 """.strip()
@@ -579,3 +582,126 @@ def render_sidebar_profile_card(name: str, role_label: str, hint: str) -> str:
         </div>
         """
     )
+
+
+def render_receipt_badge(
+    evidence_status: str | None,
+    review_status: str | None = None,
+    verification_method: str | None = None,
+) -> str:
+    """Render one of the 4 official Feature 2 Receipt badge states safely."""
+    ev = str(evidence_status or "")
+    rev = str(review_status or "")
+    vm = str(verification_method or "")
+    if (rev == "approved" and ev in ("faculty_approved", "evidence_verified")) or ev == "faculty_approved":
+        return render_status_pill("Receipt: Faculty approved", kind="valid")
+    if ev == "evidence_verified" or vm == "exact_substring":
+        return render_status_pill("Receipt: Evidence verified", kind="live")
+    if ev == "evidence_failed":
+        return render_status_pill("Receipt: Evidence check failed", kind="error")
+    return render_status_pill("Receipt: Evidence missing", kind="warn")
+
+
+def render_provenance_badge(provenance: str | None, review_status: str | None = None) -> str:
+    """Render question provenance badge (`Bank`, `AI Draft`, `AI Verified`, `Faculty Approved`)."""
+    prov = str(provenance or "ai_draft")
+    rev = str(review_status or "needs_review")
+    if prov == "bank_import":
+        return render_status_pill("Provenance: Bank", kind="info")
+    if prov == "faculty" or (rev == "approved" and prov in ("ai_verified", "ai_draft")):
+        return render_status_pill("Provenance: Faculty Approved", kind="valid")
+    if prov == "ai_verified":
+        return render_status_pill("Provenance: AI Verified", kind="live")
+    return render_status_pill("Provenance: AI Draft", kind="mock")
+
+
+def render_highlighted_excerpt(
+    chunk_content: str,
+    evidence_quote: str,
+    *,
+    highlight_start: int | None = None,
+    highlight_end: int | None = None,
+    source_label: str = "",
+    archived: bool = False,
+) -> str:
+    """Render HTML-escaped source chunk excerpt with verbatim `<mark>` quote highlight."""
+    raw = str(chunk_content or "")
+    if not raw:
+        return render_alert("warn", "Source Excerpt Unavailable", "No stored chunk text was found.")
+
+    if highlight_start is not None and highlight_end is not None and 0 <= highlight_start < highlight_end <= len(raw):
+        pre = html.escape(raw[:highlight_start])
+        hit = html.escape(raw[highlight_start:highlight_end])
+        post = html.escape(raw[highlight_end:])
+        body_html = f'{pre}<mark class="oa-quote-hl">{hit}</mark>{post}'
+        status_note = render_status_pill("Verbatim Match Highlighted", kind="valid")
+    else:
+        body_html = html.escape(raw)
+        status_note = render_status_pill("Quote Mismatch — Highlight Unavailable", kind="error")
+
+    arch_pill = f" {render_status_pill('Archived Source', kind='info')}" if archived else ""
+    src_pill = f" {render_status_pill(source_label, kind='info')}" if source_label else ""
+    quote_preview = (
+        f'<div style="font-size:.82rem;color:#94A3B8;margin-top:6px;">'
+        f'Cited Quote: <code class="oa-inline-code">{html.escape(str(evidence_quote or "")[:240])}</code></div>'
+    )
+    return _compact_html(
+        f"""
+        <div style="margin-top:6px;">
+          <div class="oa-pill-row" style="margin-bottom:4px;">{status_note}{src_pill}{arch_pill}</div>
+          <div class="oa-chunk-excerpt">{body_html}</div>
+          {quote_preview}
+        </div>
+        """
+    )
+
+
+def render_audit_score_card(audit: Mapping[str, Any] | None) -> str:
+    """Render compact Audit Mode + Quality Score bar without hiding low scores behind green."""
+    if not audit:
+        return render_alert(
+            "info",
+            "Not Yet Audited",
+            "Run grounded generation or audit check to compute the 10-dimension rubric score.",
+        )
+
+    score = float(audit.get("quality_score") or 0.0)
+    verdict = str(audit.get("verdict") or "revise")
+    mode = str(audit.get("audit_mode") or "RULE-BASED")
+    model = str(audit.get("auditor_model") or "rule-based-v1")
+    pass_th = float(audit.get("pass_threshold") or 75.0)
+    blockers = list(audit.get("deterministic_blockers") or [])
+
+    verdict_kind = "valid" if verdict == "pass" else ("warn" if verdict == "revise" else "error")
+    mode_kind = "live" if mode == "AI_AUDITED" else "mock"
+    bar_color = "#10B981" if verdict == "pass" else ("#F59E0B" if verdict == "revise" else "#F43F5E")
+    blocker_html = (
+        "".join(
+            f'<div style="color:#FDA4AF;font-size:.82rem;margin-top:4px;">⛔ {html.escape(str(b))}</div>'
+            for b in blockers
+        )
+        if blockers
+        else ""
+    )
+
+    return _compact_html(
+        f"""
+        <div class="oa-audit-box">
+          <div class="oa-pill-row" style="justify-content:space-between;align-items:center;">
+            <div>
+              {render_status_pill(f'Audit: {mode}', kind=mode_kind)}
+              {render_status_pill(f'Verdict: {verdict.upper()}', kind=verdict_kind)}
+              {render_status_pill(f'Model: {model[:28]}', kind='info')}
+            </div>
+            <div style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#F8FAFC;font-size:.95rem;">
+              {score:.1f} / 100 <span style="font-size:.75rem;color:#94A3B8;">(pass ≥ {pass_th:.0f})</span>
+            </div>
+          </div>
+          <div class="oa-progress-track" style="margin-top:8px;">
+            <div style="height:100%;width:{max(0.0, min(100.0, score)):.1f}%;background:{bar_color};border-radius:999px;"></div>
+          </div>
+          {blocker_html}
+        </div>
+        """
+    )
+

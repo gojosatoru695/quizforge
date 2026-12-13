@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import openpyxl
 import pymupdf as fitz
+import pytest
 from streamlit.testing.v1 import AppTest
 
 import db
@@ -195,7 +196,13 @@ def test_knowledge_galaxy_empty_stable_projection_and_gap_fill_refusal_vs_succes
     assert len(evs) == 1
     assert evs[0]["original_filename"] == "rag_architecture.md"
 
-    # Publishing transitions draft cleanly to Student Portal
+    # Unapproved grounded draft MUST NOT auto-approve or publish prematurely
+    with pytest.raises(ValueError, match="Explicit faculty approval"):
+        db.publish_draft_quiz(int(gap_res.draft_quiz_id))
+
+    # Explicit faculty approval clears the gate, then publishing transitions cleanly to Student Portal
+    for q_row in gap_res.generated_questions:
+        db.approve_question(int(q_row["question_id"]), actor="faculty")
     code = db.publish_draft_quiz(int(gap_res.draft_quiz_id))
     assert code.startswith("QF-")
     assert len(db.get_published_quizzes()) == 1
