@@ -105,6 +105,8 @@ _PROVIDER_CATALOG: tuple[tuple[str, str], ...] = (
     ("api.groq.com", "Groq"),
     ("openrouter.ai", "OpenRouter"),
     ("integrate.api.nvidia.com", "NVIDIA NIM"),
+    ("localhost:11434", "Ollama (Local)"),
+    ("127.0.0.1:11434", "Ollama (Local)"),
 )
 
 
