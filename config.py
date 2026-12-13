@@ -31,6 +31,7 @@ _DEFAULT_OFFLINE_EMBED_DIMS = 256
 _DEFAULT_MAX_UPLOAD_MB = 15
 _DEFAULT_AUDIT_PASS_THRESHOLD = 75.0
 _DEFAULT_AUDIT_REVISE_THRESHOLD = 50.0
+_DEFAULT_MIN_RADAR_SAMPLE = 5
 
 _PLACEHOLDER_KEYS = frozenset(
     {
@@ -463,3 +464,17 @@ def get_audit_revise_threshold() -> float:
         except ValueError:
             return _DEFAULT_AUDIT_REVISE_THRESHOLD
     return _DEFAULT_AUDIT_REVISE_THRESHOLD
+
+
+def get_radar_min_sample() -> int:
+    """Minimum cohort attempt sample size before Misconception Radar treats shares as reliable."""
+    raw = (
+        os.getenv("MISCONCEPTION_RADAR_MIN_SAMPLE", "").strip()
+        or os.getenv("MIN_RADAR_SAMPLE", "").strip()
+    )
+    if raw:
+        try:
+            return max(2, min(50, int(raw)))
+        except ValueError:
+            return _DEFAULT_MIN_RADAR_SAMPLE
+    return _DEFAULT_MIN_RADAR_SAMPLE

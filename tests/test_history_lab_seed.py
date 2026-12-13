@@ -12,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 import db
 import scoring
-from seed_db import seed_database
+from seed_db import FICTIONAL_SEED_STUDENTS, seed_database
 
 _APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
 
@@ -57,8 +57,8 @@ def test_history_empty_state_actions_and_non_reset_reruns() -> None:
     assert db.table_counts() == {
         "quizzes": 10,
         "questions": 60,
-        "attempts": 10,
-        "attempt_answers": 60,
+        "attempts": 35,
+        "attempt_answers": 207,
         "generation_logs": 10,
     }
 
@@ -66,7 +66,7 @@ def test_history_empty_state_actions_and_non_reset_reruns() -> None:
 def test_history_kpis_filters_attempt_details_review_filter_and_downloads() -> None:
     seed_database(reset=False)
     stats = db.get_dashboard_stats()
-    assert stats["total_attempts"] == 10
+    assert stats["total_attempts"] == 35
     assert stats["quizzes_created"] == 10
 
     at = _new_faculty_app("Results & Analytics")
@@ -123,7 +123,7 @@ def test_history_kpis_filters_attempt_details_review_filter_and_downloads() -> N
     at.selectbox("history_student_filter").set_value("All students")
     at.selectbox("history_subject_filter").set_value("All subjects")
     at.run()
-    assert len(at.selectbox("history_attempt_select").options) == 10
+    assert len(at.selectbox("history_attempt_select").options) == 35
 
 
 def test_lab_empty_and_seeded_previews_all_fault_scenarios_and_parser_lab() -> None:
@@ -207,14 +207,17 @@ def test_seed_distribution_fictional_cohort_and_idempotency() -> None:
     assert counts_first == {
         "quizzes": 10,
         "questions": 60,
-        "attempts": 10,
-        "attempt_answers": 60,
+        "attempts": 35,
+        "attempt_answers": 207,
         "generation_logs": 10,
     }
 
     attempts = db.get_all_attempts()
-    allowed_names = {"Aarav Sharma", "Meera Nair", "Rohan Verma", "Ananya Iyer", "Kabir Singh"}
-    assert {a["student_name"] for a in attempts}.issubset(allowed_names)
+    allowed_names = set(FICTIONAL_SEED_STUDENTS)
+    present_names = {a["student_name"] for a in attempts}
+    assert len(allowed_names) == 30
+    assert present_names == allowed_names
+    assert all(a["attempt_origin"] == "seeded_demo" for a in attempts)
     pcts = [float(a["percentage"]) for a in attempts]
     assert any(p >= 85.0 for p in pcts)
     assert any(65.0 <= p < 85.0 for p in pcts)

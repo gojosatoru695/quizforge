@@ -483,3 +483,10 @@ def render() -> None:
                     "unanswered_count": st.column_config.NumberColumn("Blank", width="small"),
                 },
             )
+            st.button(
+                "Open Misconception Radar & Reteach →",
+                key="history_open_radar_btn",
+                on_click=lambda: (
+                    st.session_state.update({"active_workspace": "Misconception Radar", "workspace": "Misconception Radar"})
+                ),
+            )

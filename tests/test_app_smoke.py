@@ -19,6 +19,7 @@ FACULTY_WORKSPACES: tuple[tuple[str, str], ...] = (
     ("f_nav_quizzes", "My Quizzes"),
     ("f_nav_assignments", "Assignments & Sessions"),
     ("f_nav_analytics", "Results & Analytics"),
+    ("f_nav_radar", "Misconception Radar"),
     ("f_nav_lab", "Database & Validation Lab"),
 )
 

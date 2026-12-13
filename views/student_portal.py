@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 import sqlite3
 from typing import Any
 from uuid import uuid4
@@ -11,6 +12,7 @@ import streamlit as st
 
 import db
 import scoring
+from services.misconception_service import build_student_study_report_markdown
 from styles import (
     render_alert,
     render_kpi_card,
@@ -35,6 +37,11 @@ STUDENT_PROFILES: tuple[str, ...] = (
     "Ananya Iyer",
     "Kabir Singh",
 )
+
+
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(value or "").lower()).strip("-")
+    return slug or "student"
 
 STUDENT_NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("Home", "s_nav_home"),
@@ -739,6 +746,18 @@ def _render_my_results(student_name: str) -> None:
     st.session_state["student_selected_attempt_id"] = selected_aid
     quiz_id = int(attempt_lookup[selected_aid]["quiz_id"])
 
+    rc_top1, rc_top2 = st.columns([2.0, 0.9], vertical_alignment="center")
+    with rc_top1:
+        st.caption(f"Reviewing Attempt #{selected_aid} · Only your own submissions are visible here.")
+    with rc_top2:
+        st.button(
+            "Open Study Report →",
+            key="my_results_study_report_btn",
+            width="stretch",
+            on_click=_nav_student,
+            args=("My Progress",),
+        )
+
     render_attempt_results(
         selected_aid,
         show_actions=True,
@@ -995,6 +1014,102 @@ def _render_progress(student_name: str) -> None:
                         on_click=_open_quiz_instructions,
                         args=(qid,),
                     )
+
+    st.divider()
+    st.markdown("### Personal Study Report (Grounded Guidance)")
+    try:
+        study_snap = db.get_student_study_snapshot(student_name)
+    except sqlite3.Error as exc:
+        st.markdown(
+            render_alert("error", "Study Report Unavailable", f"Could not load study summary: {exc}"),
+            unsafe_allow_html=True,
+        )
+        return
+
+    st.caption(
+        f"Sample size: **{study_snap['attempt_count']} attempt(s)** ({study_snap['answered_count']} answered response(s)) · "
+        f"Latest activity: **{study_snap['latest_attempt_at'] or 'N/A'}**. "
+        "Instructional guidance from your own recorded responses only — never fixed ability claims."
+    )
+
+    col_st, col_wk = st.columns(2, gap="large")
+    with col_st:
+        with st.container(border=True):
+            st.markdown("#### Observed Strengths")
+            if study_snap["strengths"]:
+                for item in study_snap["strengths"]:
+                    st.markdown(
+                        f"- **{item['subject']} · {item['concept']}** — "
+                        f"{item['accuracy_pct']:.1f}% ({item['correct']}/{item['total']} correct)"
+                    )
+            else:
+                st.caption("Complete more items at >= 75% accuracy to highlight concept strengths.")
+
+    with col_wk:
+        with st.container(border=True):
+            st.markdown("#### Concepts to Revisit")
+            if study_snap["concepts_to_revisit"]:
+                for item in study_snap["concepts_to_revisit"]:
+                    st.markdown(
+                        f"- **{item['subject']} · {item['concept']}** — "
+                        f"{item['accuracy_pct']:.1f}% ({item['missed']} missed/unanswered)"
+                    )
+            else:
+                st.caption("No weak concept areas detected yet.")
+
+    if study_snap["repeated_misconceptions"]:
+        with st.container(border=True):
+            st.markdown("#### Repeated Verified Misconceptions")
+            for m in study_snap["repeated_misconceptions"]:
+                st.markdown(
+                    f"- `{m['misconception_label']}` — seen **{m['occurrences']}x** ({', '.join(m['subjects'])})"
+                )
+                if m.get("sample_correction"):
+                    st.caption(f"Correction: {m['sample_correction']}")
+
+    if study_snap["reading_pointers"] or study_snap["due_daily5"] or study_snap["practice_quizzes"]:
+        col_rp, col_pq = st.columns(2, gap="large")
+        with col_rp:
+            with st.container(border=True):
+                st.markdown("#### Source-Linked Reading Pointers")
+                if study_snap["reading_pointers"]:
+                    for rp in study_snap["reading_pointers"]:
+                        loc = f" ({rp['source_locator']})" if rp.get("source_locator") else ""
+                        st.markdown(f"- **{rp['original_filename']}{loc}** — {rp['subject']} / {rp['concept']}")
+                        st.caption(f"\"{rp['quote']}\"")
+                else:
+                    st.caption("Upload/link Course Brain materials to populate grounded reading pointers.")
+        with col_pq:
+            with st.container(border=True):
+                st.markdown("#### Recommended Practice & Due Review")
+                if study_snap["due_daily5"]:
+                    st.markdown("**Due Daily 5 Review Items:**")
+                    for d5 in study_snap["due_daily5"]:
+                        st.caption(f"• [{d5['subject']} · {d5['topic']}] {d5['question_text'][:95]}")
+                if study_snap["practice_quizzes"]:
+                    for pq in study_snap["practice_quizzes"]:
+                        pc1, pc2 = st.columns([1.8, 0.9], vertical_alignment="center")
+                        with pc1:
+                            st.markdown(f"**{pq['quiz_code']}** · {pq['subject']} ({pq['topic']})")
+                        with pc2:
+                            st.button(
+                                "Practice",
+                                key=f"study_prac_{pq['quiz_id']}",
+                                width="stretch",
+                                on_click=_open_quiz_instructions,
+                                args=(int(pq["quiz_id"]),),
+                            )
+                elif not study_snap["due_daily5"]:
+                    st.caption("No matching approved quizzes queued.")
+
+    st.download_button(
+        "Download Personal Study Report (.md)",
+        data=build_student_study_report_markdown(study_snap),
+        file_name=f"study_report_{_slugify(student_name)}.md",
+        mime="text/markdown",
+        type="primary",
+        key="student_study_report_dl_btn",
+    )
 
 
 def render() -> None:

@@ -33,6 +33,121 @@ HINT_CREDIT_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
+DIAGNOSTIC_SIGNAL_META: dict[str, dict[str, str]] = {
+    "likely_misconception": {
+        "label": "Likely Misconception",
+        "tone": "rose",
+        "summary": "Selected with high confidence (`Sure`/`Certain`) and matches a verified distractor misconception.",
+    },
+    "careless_slip": {
+        "label": "Possible Careless Slip",
+        "tone": "amber",
+        "summary": "Marked quickly relative to your own baseline while unsure — double-check details next attempt.",
+    },
+    "knowledge_gap": {
+        "label": "Possible Knowledge Gap",
+        "tone": "warn",
+        "summary": "Missed with low or uncertain confidence; reviewing core definitions should help.",
+    },
+    "possible_lucky_guess": {
+        "label": "Possible Lucky Guess",
+        "tone": "amber",
+        "summary": "Answered correctly while marked as a `Guess` — worth revisiting to solidify understanding.",
+    },
+    "understood": {
+        "label": "Appears Understood",
+        "tone": "mint",
+        "summary": "Answered correctly with confident certainty (`Sure`/`Certain`).",
+    },
+    "unclassified": {
+        "label": "Unclassified Signal",
+        "tone": "slate",
+        "summary": "Not enough verified confidence, timing, or distractor metadata to classify safely.",
+    },
+}
+
+
+def get_error_signal_meta(signal: str | None) -> dict[str, str]:
+    """Return cautious display metadata for a diagnostic error/understanding signal."""
+    key = str(signal or "unclassified").strip().lower()
+    return dict(DIAGNOSTIC_SIGNAL_META.get(key, DIAGNOSTIC_SIGNAL_META["unclassified"]))
+
+
+def classify_answer_signal(
+    *,
+    is_correct: bool,
+    is_unanswered: bool,
+    confidence: str | None = None,
+    time_seconds: float | None = None,
+    hint_level: int = 0,
+    verified_misconception_label: str | None = None,
+    student_median_time: float | None = None,
+    student_timed_count: int = 0,
+) -> str:
+    """Assign a cautious, deterministic diagnostic signal without overclaiming.
+
+    These labels are instructional signals (never psychological diagnoses):
+    - `possible_lucky_guess`: correct with `guess` confidence.
+    - `understood`: correct with `sure` or `certain` confidence.
+    - `careless_slip`: wrong, low confidence (`guess`), and unusually short time
+      compared to the student's own prior timed history (`>= 3` timed responses).
+    - `likely_misconception`: wrong, high confidence (`sure`/`certain`), and linked
+      to a verified non-`unclassified` distractor misconception.
+    - `knowledge_gap`: wrong with low/unknown confidence (when positive signal
+      metadata exists) and no verified misconception label.
+    - `unclassified`: conservative fallback when unanswered or signal metadata is missing.
+    """
+    _ = hint_level  # preserved in signature for future diagnostic extensions
+    if is_unanswered:
+        return "unclassified"
+
+    clean_conf = str(confidence or "").strip().lower()
+    if clean_conf not in ("guess", "sure", "certain"):
+        clean_conf = ""
+
+    t_val = 0.0
+    if time_seconds is not None:
+        try:
+            t_val = max(0.0, float(time_seconds))
+        except (TypeError, ValueError):
+            t_val = 0.0
+
+    clean_label = str(verified_misconception_label or "").strip().lower()
+    has_verified_misc = bool(clean_label and clean_label != "unclassified")
+
+    if is_correct:
+        if clean_conf == "guess":
+            return "possible_lucky_guess"
+        if clean_conf in ("sure", "certain"):
+            return "understood"
+        return "unclassified"
+
+    has_enough_baseline = (
+        int(student_timed_count) >= 3
+        and student_median_time is not None
+        and float(student_median_time) >= 4.0
+    )
+    is_unusually_fast = (
+        has_enough_baseline
+        and t_val > 0.0
+        and t_val <= max(2.0, float(student_median_time) * 0.45)
+    )
+
+    if clean_conf == "guess" and is_unusually_fast:
+        return "careless_slip"
+
+    if clean_conf in ("sure", "certain") and has_verified_misc:
+        return "likely_misconception"
+
+    if not has_verified_misc:
+        if clean_conf == "guess":
+            return "knowledge_gap"
+        if not clean_conf and t_val > 0.0:
+            return "knowledge_gap"
+        return "unclassified"
+
+    return "unclassified"
+
 
 def get_credit_schedule(preset: str = "standard") -> dict[str, Any]:
     """Return a validated credit-schedule preset definition."""
@@ -409,6 +524,24 @@ def build_review_markdown(
                         + (f" · Time: {float(item.get('time_seconds') or 0.0):.1f}s" if item.get("time_seconds") else "")
                     ]
                     if "hint_level" in item
+                    else []
+                ),
+                *(
+                    [
+                        f"- **Diagnostic Signal:** {get_error_signal_meta(item.get('error_class'))['label']}"
+                        + (
+                            f" · Pattern: `{item['misconception_label']}`"
+                            if (
+                                not is_correct
+                                and not is_unanswered
+                                and item.get("misconception_verified")
+                                and item.get("misconception_label")
+                                and str(item.get("misconception_label")) != "unclassified"
+                            )
+                            else ""
+                        )
+                    ]
+                    if item.get("error_class") or item.get("misconception_verified")
                     else []
                 ),
                 *(

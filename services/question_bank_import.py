@@ -395,6 +395,19 @@ def import_question_bank_file(
             source_filename=report.filename,
             db_path=db_path,
         )
+        from services.misconception_service import propose_distractor_misconceptions_for_question
+
+        for item_row, saved_qid in zip(q_list, saved["question_ids"], strict=False):
+            misc_rows = propose_distractor_misconceptions_for_question(
+                item_row,
+                subject=subj,
+                topic=top,
+                use_live=False,
+            )
+            for mr in misc_rows:
+                if mr.get("verified") and mr.get("source") == "rule_based":
+                    mr["source"] = "bank_import"
+            db.save_question_misconceptions(int(saved_qid), misc_rows, db_path=db_path)
         report.saved_quiz_ids.append(int(saved["quiz_id"]))
         report.saved_question_ids.extend(int(qid) for qid in saved["question_ids"])
 

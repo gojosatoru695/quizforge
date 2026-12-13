@@ -29,6 +29,7 @@ from services.hint_service import (
     pause_timer,
     snapshot_elapsed_times,
 )
+from services.misconception_service import explain_mistake_with_rag
 from styles import (
     render_alert,
     render_hint_card,
@@ -587,6 +588,9 @@ def render_attempt_results(
         )
         return
 
+    rag_cache: dict[str, dict[str, Any]] = st.session_state.setdefault("arena_mistake_rag", {})
+    force_mock = not config.has_live_llm() or bool(st.session_state.get("use_mock_mode", False))
+
     for item in items:
         st.markdown(
             render_review_card(
@@ -598,6 +602,43 @@ def render_attempt_results(
             ),
             unsafe_allow_html=True,
         )
+        if not item["is_correct"] and not item["is_unanswered"]:
+            qid = int(item["question_id"])
+            cache_key = f"{attempt_id}_{qid}"
+            ec1, ec2 = st.columns([0.9, 2.2], vertical_alignment="center")
+            with ec1:
+                if st.button(
+                    "Explain my mistake" if cache_key not in rag_cache else "Refresh Explanation",
+                    key=f"{filter_key}_explain_btn_{attempt_id}_{qid}",
+                    width="stretch",
+                ):
+                    res_rag = explain_mistake_with_rag(
+                        item,
+                        subject=str(details["subject"]),
+                        topic=str(details["topic"]),
+                        force_mock=force_mock,
+                    )
+                    rag_cache[cache_key] = res_rag.model_dump()
+            if cache_key in rag_cache:
+                rag_res = rag_cache[cache_key]
+                with st.container(border=True):
+                    is_grounded = rag_res.get("status") == "grounded"
+                    mode_lbl = str(rag_res.get("mode") or "RULE-BASED-RAG")
+                    st.markdown(
+                        f"{render_status_pill('Grounded RAG Explanation' if is_grounded else 'Insufficient Course Notes', kind='valid' if is_grounded else 'warn')} "
+                        f"{render_status_pill(mode_lbl, kind='live' if 'LIVE' in mode_lbl else 'info')}",
+                        unsafe_allow_html=True,
+                    )
+                    st.markdown(str(rag_res.get("explanation") or ""))
+                    cits = list(rag_res.get("citations") or [])
+                    if cits:
+                        for c in cits:
+                            loc_str = f" ({c['source_locator']})" if c.get("source_locator") else ""
+                            st.caption(
+                                f"Cited: `Chunk #{c['chunk_id']}` · **{c['original_filename']}**{loc_str} — \"{c['quote']}\""
+                            )
+                    if rag_res.get("next_action"):
+                        st.caption(f"Next Action: {rag_res['next_action']}")
 
 
 def render_assessment_runner(

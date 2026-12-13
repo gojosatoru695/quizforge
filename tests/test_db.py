@@ -255,7 +255,7 @@ def test_seed_database_is_idempotent() -> None:
     assert first == {
         "quizzes": 10,
         "questions": 60,
-        "attempts": 10,
-        "attempt_answers": 60,
+        "attempts": 35,
+        "attempt_answers": 207,
         "generation_logs": 10,
     }

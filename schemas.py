@@ -422,6 +422,10 @@ class GroundedCandidateItem(GroundedMCQItem):
     )
     bloom_level: str = Field(default="understand", max_length=24)
     question_style: str = Field(default="Conceptual", max_length=40)
+    distractor_misconceptions: list[dict[str, object]] = Field(
+        default_factory=list,
+        description="Optional per-wrong-option misconception labels and corrective explanations.",
+    )
 
     @field_validator("support_explanation", "bloom_level", "question_style", mode="before")
     @classmethod
@@ -456,6 +460,10 @@ class GroundedStudioDraftPayload(BaseModel):
     difficulty: Difficulty
     bloom_level: str = Field(default="understand", max_length=24)
     question_style: str = Field(default="Conceptual", max_length=40)
+    distractor_misconceptions: list[dict[str, object]] = Field(
+        default_factory=list,
+        description="Optional per-wrong-option misconception labels and corrective explanations.",
+    )
     questions: list[GroundedCandidateItem]
 
     @field_validator("subject", "topic", "bloom_level", "question_style", mode="before")
@@ -681,5 +689,132 @@ class QuestionDiagnosticInput(BaseModel):
         if cleaned not in ("guess", "sure", "certain"):
             raise ValueError("confidence must be Guess, Sure, Certain, or None")
         return cleaned  # type: ignore[return-value]
+
+
+# ---------------------------------------------------------------------------
+# Feature 4 — Misconception DNA Contracts
+# ---------------------------------------------------------------------------
+
+ErrorClassification = Literal[
+    "careless_slip",
+    "likely_misconception",
+    "knowledge_gap",
+    "possible_lucky_guess",
+    "understood",
+    "unclassified",
+]
+MisconceptionSource = Literal[
+    "ai_verified",
+    "faculty",
+    "bank_import",
+    "rule_based",
+    "unclassified",
+]
+
+CANONICAL_MISCONCEPTION_LABELS: tuple[str, ...] = (
+    "concept conflation",
+    "incorrect sequence/order",
+    "confusing process and thread",
+    "confusing primary key and foreign key",
+    "boundary-condition misunderstanding",
+    "syntax mistaken for runtime behaviour",
+    "scope or lifetime confusion",
+    "complexity or trade-off inversion",
+    "unclassified",
+)
+
+
+class DistractorMisconceptionItem(BaseModel):
+    """Structured diagnostic explanation attached to one wrong MCQ distractor."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    option_key: OptionLetter
+    misconception_label: str = Field(default="unclassified", min_length=2, max_length=80)
+    description: str = Field(default="", max_length=320)
+    corrective_explanation: str = Field(default="", max_length=420)
+    supporting_chunk_id: int | None = Field(default=None, ge=1)
+    evidence_quote: str = Field(default="", max_length=320)
+    verified: bool = False
+    source: MisconceptionSource = "unclassified"
+
+    @field_validator("option_key", mode="before")
+    @classmethod
+    def _normalize_option_key(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("must be A, B, C, or D")
+        cleaned = value.strip().upper().rstrip(").:")
+        if len(cleaned) != 1 or cleaned not in ("A", "B", "C", "D"):
+            raise ValueError("must be one of A, B, C, or D")
+        return cleaned
+
+    @field_validator("misconception_label", mode="before")
+    @classmethod
+    def _normalize_label(cls, value: object) -> str:
+        cleaned = _collapse_whitespace(str(value or "")).lower()
+        if not cleaned or cleaned in ("none", "na", "n/a", "null", "unknown", "other"):
+            return "unclassified"
+        return cleaned[:80]
+
+    @field_validator("description", "corrective_explanation", "evidence_quote", mode="before")
+    @classmethod
+    def _clean_text_fields(cls, value: object) -> str:
+        return _collapse_whitespace(str(value or ""))
+
+    @model_validator(mode="after")
+    def _validate_specificity(self) -> "DistractorMisconceptionItem":
+        if self.misconception_label == "unclassified":
+            self.verified = False
+            self.source = "unclassified"
+            return self
+        if len(self.description) < 10:
+            raise ValueError("classified distractor misconception requires a student-friendly description (>= 10 chars)")
+        if len(self.corrective_explanation) < 10:
+            raise ValueError("classified distractor misconception requires a corrective explanation (>= 10 chars)")
+        return self
+
+
+class QuestionMisconceptionsPayload(BaseModel):
+    """Per-question set of wrong-option misconception records validated before storage."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    question_id: int | None = Field(default=None, ge=1)
+    correct_option: OptionLetter | None = None
+    items: list[DistractorMisconceptionItem] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_unique_wrong_options(self) -> "QuestionMisconceptionsPayload":
+        seen: set[str] = set()
+        for item in self.items:
+            if item.option_key in seen:
+                raise ValueError(f"duplicate distractor option_key '{item.option_key}'")
+            if self.correct_option is not None and item.option_key == self.correct_option:
+                raise ValueError(
+                    f"option {item.option_key} is the correct_option and cannot carry a distractor misconception"
+                )
+            seen.add(item.option_key)
+        return self
+
+
+class MistakeAutopsyExplanation(BaseModel):
+    """Grounded RAG response generated on demand for `Explain my mistake`."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    question_id: int = Field(ge=1)
+    status: Literal["grounded", "insufficient_evidence"]
+    explanation: str = Field(min_length=12, max_length=1200)
+    citations: list[dict[str, object]] = Field(default_factory=list)
+    next_action: str = Field(default="", max_length=320)
+    mode: str = Field(default="RULE-BASED", max_length=40)
+
+    @model_validator(mode="after")
+    def _enforce_citation_honesty(self) -> "MistakeAutopsyExplanation":
+        if self.status == "insufficient_evidence":
+            self.citations = []
+        elif self.status == "grounded" and not self.citations:
+            raise ValueError("grounded explanation must cite at least one verified Course Brain chunk")
+        return self
 
 

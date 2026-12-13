@@ -16,7 +16,7 @@ from styles import (
     render_sidebar_profile_card,
     render_status_pill,
 )
-from views import course_brain, faculty_builder, faculty_catalog, history, lab
+from views import course_brain, faculty_builder, faculty_catalog, history, lab, radar
 
 FACULTY_NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("Overview", "f_nav_overview"),
@@ -26,6 +26,7 @@ FACULTY_NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("My Quizzes", "f_nav_quizzes"),
     ("Assignments & Sessions", "f_nav_assignments"),
     ("Results & Analytics", "f_nav_analytics"),
+    ("Misconception Radar", "f_nav_radar"),
     ("Database & Validation Lab", "f_nav_lab"),
 )
 
@@ -247,6 +248,7 @@ def render() -> None:
         "My Quizzes": faculty_catalog.render_my_quizzes,
         "Assignments & Sessions": faculty_catalog.render_assignments,
         "Results & Analytics": history.render,
+        "Misconception Radar": radar.render,
         "Database & Validation Lab": lab.render,
     }
     routes[active_ws]()

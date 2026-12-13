@@ -77,7 +77,15 @@ Required JSON schema:
       "tags": ["string"],
       "chunk_ids": [123],
       "evidence_quote": "exact verbatim substring copied from chunk 123",
-      "support_explanation": "how the quote establishes the correct answer"
+      "support_explanation": "how the quote establishes the correct answer",
+      "distractor_misconceptions": [
+        {
+          "option_key": "A",
+          "misconception_label": "short misconception label or unclassified",
+          "description": "why a student might pick this wrong option",
+          "corrective_explanation": "plain-language correction"
+        }
+      ]
     }
   ]
 }"""
@@ -724,6 +732,28 @@ def generate_grounded_quiz_draft(
         )
         processed_rows.append(proc)
         batch_stems.append(str(proc["question_text"]))
+
+    from services.misconception_service import propose_distractor_misconceptions_for_question
+
+    chunk_lookup = {int(h.chunk_id): h for h in retrieval.hits}
+    for proc in processed_rows:
+        cited_chunks = [
+            {
+                "chunk_id": int(ev["chunk_id"]),
+                "content": getattr(chunk_lookup.get(int(ev["chunk_id"])), "content", ""),
+                "evidence_quote": str(ev.get("evidence_quote") or ""),
+            }
+            for ev in (proc.get("evidence_refs") or [])
+            if ev.get("chunk_id") is not None
+        ]
+        # Independently verify any model-proposed distractor labels or derive rule-based/unclassified mappings
+        proc["distractor_misconceptions"] = propose_distractor_misconceptions_for_question(
+            proc,
+            subject=req.subject,
+            topic=req.topic,
+            evidence_chunks=cited_chunks or [{"chunk_id": h.chunk_id, "content": h.content} for h in retrieval.hits[:2]],
+            use_live=False,
+        )
 
     latency_ms = round((time.perf_counter_ns() - start_ns) / 1_000_000, 1)
     saved = db.save_grounded_draft_quiz(

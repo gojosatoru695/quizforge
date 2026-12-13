@@ -314,6 +314,21 @@ def render() -> None:
                 f"Prompt: `{item.get('prompt_version', 'v1')}`{style_note}"
             )
 
+            misc_list = list(item.get("misconceptions") or [])
+            if misc_list:
+                misc_pills = " ".join(
+                    render_status_pill(
+                        f"{m['option_key']}: {m['misconception_label']}"
+                        + (" ✓" if m.get("verified") else ""),
+                        kind="amber" if (m.get("verified") and m.get("misconception_label") != "unclassified") else "slate",
+                    )
+                    for m in misc_list
+                )
+                st.markdown(
+                    f'<div class="oa-pill-row" style="margin-bottom:6px;">{misc_pills}</div>',
+                    unsafe_allow_html=True,
+                )
+
             # Two-column inspection: Evidence Receipt on left, Independent Quality Audit on right
             ev_col, aud_col = st.columns([1.2, 1.0], gap="large")
             with ev_col:
@@ -489,6 +504,48 @@ def render() -> None:
                         "Verbatim Evidence Quote (must match cited chunk excerpt)",
                         value=cur_quote,
                     )
+
+                    existing_misc_by_opt = {str(m["option_key"]).upper(): m for m in list(item.get("misconceptions") or [])}
+                    edited_misc_inputs: list[dict[str, Any]] = []
+                    with st.expander("Edit Distractor Misconception Labels (3 Wrong Options)", expanded=False):
+                        from schemas import CANONICAL_MISCONCEPTION_LABELS
+
+                        for opt_l in ("A", "B", "C", "D"):
+                            if opt_l == e_key:
+                                continue
+                            cur_m = existing_misc_by_opt.get(opt_l, {})
+                            cur_lbl = str(cur_m.get("misconception_label") or "unclassified")
+                            mc1, mc2, mc3 = st.columns([0.9, 1.1, 1.1])
+                            with mc1:
+                                m_lbl = st.text_input(
+                                    f"Option {opt_l} Label (or `unclassified`)",
+                                    value=cur_lbl,
+                                    key=f"rcpt_m_lbl_{qid}_{opt_l}",
+                                    help=f"Suggested: {', '.join(CANONICAL_MISCONCEPTION_LABELS[:6])}",
+                                )
+                            with mc2:
+                                m_desc = st.text_input(
+                                    f"Option {opt_l} Why Tempting",
+                                    value=str(cur_m.get("description") or ""),
+                                    key=f"rcpt_m_desc_{qid}_{opt_l}",
+                                )
+                            with mc3:
+                                m_corr = st.text_input(
+                                    f"Option {opt_l} Correction",
+                                    value=str(cur_m.get("corrective_explanation") or ""),
+                                    key=f"rcpt_m_corr_{qid}_{opt_l}",
+                                )
+                            edited_misc_inputs.append(
+                                {
+                                    "opt": opt_l,
+                                    "label": m_lbl,
+                                    "desc": m_desc,
+                                    "corr": m_corr,
+                                    "chunk_id": cur_cid,
+                                    "quote": e_quote,
+                                }
+                            )
+
                     s1, s2 = st.columns(2)
                     save_only = s1.form_submit_button("Save Draft Revision", width="stretch")
                     save_approve = s2.form_submit_button("Save, Verify & Approve", type="primary", width="stretch")
@@ -509,6 +566,39 @@ def render() -> None:
                                 approve_after=bool(save_approve),
                                 actor="faculty",
                             )
+                            clean_misc_rows: list[dict[str, Any]] = []
+                            for em in edited_misc_inputs:
+                                norm_l = " ".join(str(em["label"] or "").strip().lower().split())
+                                if not norm_l or norm_l in ("none", "na", "n/a", "unclassified"):
+                                    clean_misc_rows.append(
+                                        {
+                                            "option_key": em["opt"],
+                                            "misconception_label": "unclassified",
+                                            "description": "",
+                                            "corrective_explanation": "",
+                                            "verified": False,
+                                            "source": "unclassified",
+                                        }
+                                    )
+                                else:
+                                    desc_val = str(em["desc"] or "").strip() or (
+                                        f"Students choosing option {em['opt']} may hold '{norm_l}' reasoning."
+                                    )
+                                    corr_val = str(em["corr"] or "").strip() or str(e_exp or "Review the verified rule.")
+                                    clean_misc_rows.append(
+                                        {
+                                            "option_key": em["opt"],
+                                            "misconception_label": norm_l,
+                                            "description": desc_val[:300],
+                                            "corrective_explanation": corr_val[:400],
+                                            "supporting_chunk_id": em["chunk_id"],
+                                            "evidence_quote": str(em["quote"] or "")[:260],
+                                            "verified": True,
+                                            "source": "faculty",
+                                        }
+                                    )
+                            if clean_misc_rows:
+                                db.save_question_misconceptions(int(res_ed["question_id"]), clean_misc_rows)
                             st.session_state[f"rcpt_edit_open_{qid}"] = False
                             st.session_state["_receipts_flash_ok"] = (
                                 f"Edit saved (`{res_ed['action']}` -> Q#{res_ed['question_id']}, receipt `{res_ed['evidence_status']}`)."

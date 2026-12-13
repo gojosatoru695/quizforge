@@ -80,10 +80,10 @@ ai-quiz-generator/
 ├── mock_bank.py                  # Subject alias/fuzzy lookup, tag ranking, seeded option shuffle
 ├── scoring.py                    # Deterministic evaluation, mastery tiers, Markdown & CSV export builders
 ├── db.py                         # 5-table core schema + supplementary Course Brain migrations & FK guards
-├── seed_db.py                    # Idempotent CLI & UI seeder (10 quizzes, 60 questions, 10 attempts)
-├── styles.py                     # 125-line DOM-verified additive CSS & escaped HTML UI components
+├── seed_db.py                    # Idempotent 30-student cohort seeder (10 quizzes, 60 questions, 35 attempts)
+├── styles.py                     # Additive Obsidian Academic CSS & escaped HTML UI components
 ├── data/mock_bank/               # 5 curated academic JSON banks (120 MCQs total)
-├── services/                     # Course Brain domain services:
+├── services/                     # Course Brain, Receipts, Hint Ladder & Misconception DNA services:
 │   ├── document_ingestion.py     # SHA-256 dedupe & PDF/DOCX/PPTX/XLSX/TXT/MD/CSV/JSON extraction
 │   ├── chunking.py               # Page- & heading-aware overlapping chunk builder
 │   ├── embedding_service.py      # EmbeddingProvider interface (OpenAI-compat + deterministic hashed TF-IDF)
@@ -94,20 +94,22 @@ ai-quiz-generator/
 │   ├── evidence_service.py       # Normalized exact-substring quote verification, highlights & style examples
 │   ├── question_auditor.py       # 10-dimension weighted quality auditor (AI_AUDITED / RULE-BASED + blockers)
 │   ├── grounded_generator.py     # Shared grounded generator, untrusted evidence prompts & 1-rewrite loop
-│   └── hint_service.py           # 3-rung grounded Hint Ladder, masking, anti-leak checks & Focus timer
+│   ├── hint_service.py           # 3-rung grounded Hint Ladder, masking, anti-leak checks & Focus timer
+│   └── misconception_service.py  # Distractor verification, Explain-my-mistake RAG, Reteach & reports
 ├── views/
 │   ├── role_gate.py              # Welcome & Faculty/Student Portal selection gate
-│   ├── faculty_portal.py         # Faculty 8-section sidebar, Dr. Ananya Rao profile & LLM controls
+│   ├── faculty_portal.py         # Faculty 9-section sidebar, Dr. Ananya Rao profile & LLM controls
 │   ├── faculty_builder.py        # AI Generator, Course-Grounded (Receipts) & Manual Builder
-│   ├── receipts.py               # Receipts & Approval queue (quote highlight, audit rubric, immutable edit)
+│   ├── receipts.py               # Receipts & Approval queue (quote highlight, audit rubric, misconception edit)
 │   ├── course_brain.py           # Course Materials, Question Bank Import, Knowledge Galaxy & Retrieval Inspector
 │   ├── faculty_catalog.py        # Faculty Overview, Question Bank, My Quizzes & Assignments
-│   ├── student_portal.py         # Student 6-section sidebar, learner switcher, Home/Discover/Progress
-│   ├── arena.py                  # Student- & quiz-isolated quiz runner (Focus/Exam) & results view
+│   ├── student_portal.py         # Student 6-section sidebar, learner switcher, Home/Discover/Progress Study Report
+│   ├── arena.py                  # Student- & quiz-isolated quiz runner, Mistake Autopsy & Explain my mistake RAG
 │   ├── history.py                # Faculty Results & Analytics (filters, breakdowns, hotspots, exports)
+│   ├── radar.py                  # Faculty Misconception Radar, Create Reteach Quiz & Insight Report (.md)
 │   ├── lab.py                    # Faculty-only Database & Pydantic Validation Lab
 │   └── studio.py                 # Legacy compatibility alias delegating to faculty_builder.render
-├── tests/                        # 13 pytest modules covering unit, DB, ingestion, retrieval, Galaxy & portals
+├── tests/                        # 16 pytest modules covering unit, DB, ingestion, retrieval, Hints & DNA
 ├── docs/                         # INNOVATION_ARCHITECTURE.md, REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
 ├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
 ├── prompt_log/                   # Verbatim saved prompts (01–06, 08–13)
@@ -155,7 +157,7 @@ Copy-Item .env.example .env
 ```powershell
 .\.venv\Scripts\python.exe seed_db.py
 ```
-Populates `10` quizzes (5 subjects × Easy/Medium), `60` questions, `10` fictional student attempts (`Aarav Sharma`, `Meera Nair`, `Rohan Verma`, `Ananya Iyer`, `Kabir Singh`), `60` answer rows, and `10` generation logs. Use `seed_db.py --reset` to rebuild sample records cleanly.
+Populates `10` quizzes (5 subjects × Easy/Medium), `60` questions, `180` verified distractor misconception annotations (`question_misconceptions`), and `35` cohort attempts across `30` clearly fictional student profiles (preserving `Aarav Sharma`, `Meera Nair`, `Rohan Verma`, `Ananya Iyer`, and `Kabir Singh` plus 25 extended profiles marked `seeded_demo`). Use `seed_db.py --reset --yes` only when intentionally rebuilding sample records cleanly.
 
 ### 4. Launch the Application
 ```powershell
@@ -167,7 +169,7 @@ Open `http://localhost:8501` in your browser, start at **Welcome to QuizForge AI
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-Current verified run: **140 passed** across `15` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
+Current verified run: **146 passed** across `16` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
 
 ---
 

@@ -15,10 +15,11 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import statistics
 from typing import Any
 
 import config
-from schemas import QuizPayload
+from schemas import QuestionMisconceptionsPayload, QuizPayload
 import scoring
 
 ALLOWED_TABLES: tuple[str, ...] = (
@@ -41,6 +42,8 @@ COURSE_BRAIN_TABLES: tuple[str, ...] = (
     "question_receipt_events",
     "quiz_settings",
     "attempt_question_diagnostics",
+    "question_misconceptions",
+    "attempt_origin",
 )
 _ALL_ALLOWED_TABLE_SET = frozenset(ALLOWED_TABLES + COURSE_BRAIN_TABLES)
 
@@ -243,6 +246,30 @@ CREATE TABLE IF NOT EXISTS attempt_question_diagnostics (
     UNIQUE(attempt_id, question_id)
 );
 
+CREATE TABLE IF NOT EXISTS question_misconceptions (
+    misconception_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    option_key TEXT NOT NULL CHECK(option_key IN ('A','B','C','D')),
+    misconception_label TEXT NOT NULL DEFAULT 'unclassified',
+    description TEXT NOT NULL DEFAULT '',
+    corrective_explanation TEXT NOT NULL DEFAULT '',
+    supporting_chunk_id INTEGER NULL REFERENCES source_chunks(chunk_id) ON DELETE SET NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
+    source TEXT NOT NULL DEFAULT 'unclassified'
+        CHECK(source IN ('ai_verified','faculty','bank_import','rule_based','unclassified')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(question_id, option_key)
+);
+
+CREATE TABLE IF NOT EXISTS attempt_origin (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(attempt_id) ON DELETE CASCADE,
+    origin TEXT NOT NULL DEFAULT 'live_demo' CHECK(origin IN ('live_demo','seeded_demo')),
+    seed_profile TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_source_docs_status ON source_documents(ingestion_status);
 CREATE INDEX IF NOT EXISTS idx_source_docs_subject ON source_documents(subject);
 CREATE INDEX IF NOT EXISTS idx_source_chunks_doc_id ON source_chunks(document_id);
@@ -256,6 +283,10 @@ CREATE INDEX IF NOT EXISTS idx_qre_question_id ON question_receipt_events(questi
 CREATE INDEX IF NOT EXISTS idx_qre_quiz_id ON question_receipt_events(quiz_id);
 CREATE INDEX IF NOT EXISTS idx_aqd_attempt_id ON attempt_question_diagnostics(attempt_id);
 CREATE INDEX IF NOT EXISTS idx_aqd_question_id ON attempt_question_diagnostics(question_id);
+CREATE INDEX IF NOT EXISTS idx_aqd_error_class ON attempt_question_diagnostics(error_class);
+CREATE INDEX IF NOT EXISTS idx_qm_question_id ON question_misconceptions(question_id);
+CREATE INDEX IF NOT EXISTS idx_qm_label ON question_misconceptions(misconception_label);
+CREATE INDEX IF NOT EXISTS idx_ao_origin ON attempt_origin(origin);
 """
 
 _FTS5_SCHEMA_SQL = """
@@ -391,6 +422,8 @@ def _migrate_receipts_schema(conn: sqlite3.Connection) -> None:
         "source_locator",
         "source_locator TEXT NOT NULL DEFAULT ''",
     )
+    _ensure_column(conn, "attempt_question_diagnostics", "error_class", "error_class TEXT NULL")
+    _ensure_column(conn, "attempt_question_diagnostics", "misconception_id", "misconception_id INTEGER NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_qi_evidence_status ON question_intelligence(evidence_status)")
 
 
@@ -468,6 +501,14 @@ def _backfill_legacy_workflows(conn: sqlite3.Connection) -> None:
             INSERT OR IGNORE INTO quiz_settings (quiz_id, hints_enabled, credit_preset)
             SELECT quiz_id, 1, 'standard'
             FROM quizzes
+            """
+        )
+    if _table_exists(conn, "attempt_origin"):
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO attempt_origin (attempt_id, origin, seed_profile)
+            SELECT a.attempt_id, 'live_demo', ''
+            FROM attempts AS a
             """
         )
 
@@ -800,6 +841,18 @@ def save_quiz(
                 """,
                 (quiz_id, 1 if hints_enabled else 0, credit_preset),
             )
+        if intelligence_items and _table_exists(conn, "question_misconceptions"):
+            for idx, qid in enumerate(inserted_qids):
+                if idx >= len(intelligence_items):
+                    continue
+                misc_items = intelligence_items[idx].get("distractor_misconceptions")
+                if misc_items:
+                    _upsert_question_misconceptions_conn(
+                        conn,
+                        qid,
+                        validated.questions[idx].correct_option,
+                        misc_items,
+                    )
         return quiz_id
 
 
@@ -1082,19 +1135,19 @@ def get_question_bank(
     clauses: list[str] = []
     params: list[Any] = []
 
-    if search.strip():
-        like = f"%{search.strip()}%"
+    if str(search or "").strip():
+        like = f"%{str(search or '').strip()}%"
         clauses.append("(qs.question_text LIKE ? OR qs.explanation LIKE ? OR q.topic LIKE ?)")
         params.extend([like, like, like])
-    if subject.strip() and subject != "All subjects":
+    if str(subject or "").strip() and subject != "All subjects":
         clauses.append("q.subject = ?")
-        params.append(subject.strip())
-    if topic.strip() and topic != "All topics":
+        params.append(str(subject).strip())
+    if str(topic or "").strip() and topic != "All topics":
         clauses.append("q.topic LIKE ?")
-        params.append(f"%{topic.strip()}%")
-    if difficulty.strip() and difficulty in ("Easy", "Medium"):
+        params.append(f"%{str(topic).strip()}%")
+    if str(difficulty or "").strip() and difficulty in ("Easy", "Medium"):
         clauses.append("q.difficulty = ?")
-        params.append(difficulty.strip())
+        params.append(str(difficulty).strip())
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with get_conn(db_path) as conn:
@@ -1211,13 +1264,16 @@ def save_attempt(
     db_path: str | Path | None = None,
     *,
     diagnostics: Mapping[int | str, Mapping[str, Any]] | None = None,
+    attempt_origin: str = "live_demo",
+    seed_profile: str = "",
 ) -> int:
     """Score a quiz submission via `scoring.py` and persist attempt + answer + diagnostics atomically."""
     cleaned_name = " ".join(student_name.strip().split())
     if not cleaned_name:
         raise ValueError("Student name cannot be blank.")
+    safe_origin = "seeded_demo" if str(attempt_origin).strip().lower() == "seeded_demo" else "live_demo"
 
-    if diagnostics is not None:
+    if diagnostics is not None or safe_origin == "seeded_demo":
         init_course_brain_db(db_path)
     else:
         init_db(db_path)
@@ -1317,25 +1373,96 @@ def save_attempt(
                 int(r["chunk_id"])
                 for r in conn.execute("SELECT chunk_id FROM source_chunks").fetchall()
             }
+            # Read prior timed responses for this student strictly BEFORE inserting current attempt.
+            prior_times = [
+                float(r["time_seconds"])
+                for r in conn.execute(
+                    """
+                    SELECT aqd.time_seconds
+                    FROM attempt_question_diagnostics AS aqd
+                    INNER JOIN attempts AS a ON a.attempt_id = aqd.attempt_id
+                    WHERE LOWER(a.student_name) = LOWER(?)
+                      AND aqd.time_seconds > 0.0
+                    """,
+                    (cleaned_name,),
+                ).fetchall()
+            ]
+            student_timed_count = len(prior_times)
+            student_median_time = float(statistics.median(prior_times)) if prior_times else None
+
+            misc_by_key: dict[tuple[int, str], dict[str, Any]] = {}
+            if _table_exists(conn, "question_misconceptions") and questions:
+                qids_list = [int(q["question_id"]) for q in questions]
+                ph = ",".join("?" for _ in qids_list)
+                for mrow in conn.execute(
+                    f"""
+                    SELECT misconception_id, question_id, option_key, misconception_label, verified
+                    FROM question_misconceptions
+                    WHERE question_id IN ({ph})
+                    """,
+                    tuple(qids_list),
+                ).fetchall():
+                    misc_by_key[(int(mrow["question_id"]), str(mrow["option_key"]))] = dict(mrow)
+
+            review_by_qid = {
+                int(row.question_id): row
+                for row in score_result.per_question
+                if row.question_id is not None
+            }
+
             diag_rows_to_insert: list[tuple[Any, ...]] = []
             for d_item in diag_summary["per_question_diagnostics"]:
                 qid_val = d_item.get("question_id")
                 if qid_val is None:
                     continue
+                qid_int = int(qid_val)
+                rev_row = review_by_qid.get(qid_int)
+                sel_opt = rev_row.selected_option if rev_row else None
+                is_corr = bool(rev_row.is_correct) if rev_row else False
+                is_unans = bool(rev_row.is_unanswered) if rev_row else (sel_opt is None)
+
+                matched_misc = (
+                    misc_by_key.get((qid_int, sel_opt))
+                    if (not is_corr and not is_unans and sel_opt in ("A", "B", "C", "D"))
+                    else None
+                )
+                verified_misc_label = (
+                    str(matched_misc["misconception_label"])
+                    if (matched_misc and bool(matched_misc.get("verified")))
+                    else None
+                )
+                misc_id_val = int(matched_misc["misconception_id"]) if matched_misc else None
+                t_sec = float(d_item.get("time_seconds") or 0.0)
+                conf_val = d_item.get("confidence")
+                hint_lvl = int(d_item.get("hint_level") or 0)
+
+                err_cls = scoring.classify_answer_signal(
+                    is_correct=is_corr,
+                    is_unanswered=is_unans,
+                    confidence=conf_val,
+                    time_seconds=t_sec,
+                    hint_level=hint_lvl,
+                    verified_misconception_label=verified_misc_label,
+                    student_median_time=student_median_time,
+                    student_timed_count=student_timed_count,
+                )
+
                 raw_cid = d_item.get("evidence_chunk_id")
                 safe_cid = int(raw_cid) if (raw_cid is not None and int(raw_cid) in valid_chunk_ids) else None
                 diag_rows_to_insert.append(
                     (
                         attempt_id,
-                        int(qid_val),
-                        d_item.get("confidence"),
-                        float(d_item.get("time_seconds") or 0.0),
-                        int(d_item.get("hint_level") or 0),
+                        qid_int,
+                        conf_val,
+                        t_sec,
+                        hint_lvl,
                         float(d_item.get("awarded_credit") or 0.0),
                         active_preset,
                         safe_cid,
                         str(d_item.get("evidence_quote") or "")[:500],
                         str(d_item.get("evidence_locator") or "")[:200],
+                        err_cls,
+                        misc_id_val,
                     )
                 )
             if diag_rows_to_insert:
@@ -1351,12 +1478,25 @@ def save_attempt(
                         credit_preset,
                         evidence_chunk_id,
                         evidence_quote,
-                        evidence_locator
+                        evidence_locator,
+                        error_class,
+                        misconception_id
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     diag_rows_to_insert,
                 )
+        if _table_exists(conn, "attempt_origin"):
+            conn.execute(
+                """
+                INSERT INTO attempt_origin (attempt_id, origin, seed_profile)
+                VALUES (?, ?, ?)
+                ON CONFLICT(attempt_id) DO UPDATE SET
+                    origin = excluded.origin,
+                    seed_profile = excluded.seed_profile
+                """,
+                (attempt_id, safe_origin, str(seed_profile or "")[:120]),
+            )
         return attempt_id
 
 
@@ -1384,6 +1524,11 @@ def get_all_attempts(db_path: str | Path | None = None) -> list[dict[str, Any]]:
             """
         ).fetchall()
 
+        origin_map: dict[int, str] = {}
+        if _table_exists(conn, "attempt_origin"):
+            for orow in conn.execute("SELECT attempt_id, origin FROM attempt_origin").fetchall():
+                origin_map[int(orow["attempt_id"])] = str(orow["origin"])
+
         attempts: list[dict[str, Any]] = []
         for row in rows:
             item = dict(row)
@@ -1396,6 +1541,7 @@ def get_all_attempts(db_path: str | Path | None = None) -> list[dict[str, Any]]:
             )
             item["attempted_at_local"] = to_local(item.get("attempted_at"))
             item["quiz_code"] = format_quiz_code(int(item["quiz_id"]))
+            item["attempt_origin"] = origin_map.get(int(item["attempt_id"]), "live_demo")
             attempts.append(item)
         return attempts
 
@@ -1506,8 +1652,17 @@ def get_attempt_details(
 
     diag_map: dict[int, dict[str, Any]] = {}
     linked_ev_map: dict[int, dict[str, Any]] = {}
+    misc_map: dict[tuple[int, str], dict[str, Any]] = {}
+    attempt_origin_val = "live_demo"
     credit_preset = "standard"
     with get_conn(db_path) as conn:
+        if _table_exists(conn, "attempt_origin"):
+            orow = conn.execute(
+                "SELECT origin FROM attempt_origin WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if orow and orow["origin"]:
+                attempt_origin_val = str(orow["origin"])
         if _table_exists(conn, "quiz_settings"):
             srow = conn.execute(
                 "SELECT credit_preset FROM quiz_settings WHERE quiz_id = ?",
@@ -1531,25 +1686,41 @@ def get_attempt_details(
                 diag_map[int(dr["question_id"])] = dict(dr)
                 if dr["credit_preset"]:
                     credit_preset = str(dr["credit_preset"])
-        if _table_exists(conn, "question_evidence"):
-            qids = [int(ans["question_id"]) for ans in answer_rows]
-            if qids:
-                placeholders = ",".join("?" for _ in qids)
-                erows = conn.execute(
-                    f"""
-                    SELECT qe.question_id, qe.chunk_id, qe.evidence_quote, qe.source_locator,
-                           sc.source_locator AS chunk_locator, sc.content AS chunk_content,
-                           sd.original_filename
-                    FROM question_evidence AS qe
-                    INNER JOIN source_chunks AS sc ON sc.chunk_id = qe.chunk_id
-                    INNER JOIN source_documents AS sd ON sd.document_id = sc.document_id
-                    WHERE qe.question_id IN ({placeholders})
-                    ORDER BY sc.chunk_index ASC
-                    """,
-                    tuple(qids),
-                ).fetchall()
-                for er in erows:
-                    linked_ev_map.setdefault(int(er["question_id"]), dict(er))
+        qids = [int(ans["question_id"]) for ans in answer_rows]
+        if qids and _table_exists(conn, "question_evidence"):
+            placeholders = ",".join("?" for _ in qids)
+            erows = conn.execute(
+                f"""
+                SELECT qe.question_id, qe.chunk_id, qe.evidence_quote, qe.source_locator,
+                       sc.source_locator AS chunk_locator, sc.content AS chunk_content,
+                       sd.original_filename
+                FROM question_evidence AS qe
+                INNER JOIN source_chunks AS sc ON sc.chunk_id = qe.chunk_id
+                INNER JOIN source_documents AS sd ON sd.document_id = sc.document_id
+                WHERE qe.question_id IN ({placeholders})
+                ORDER BY sc.chunk_index ASC
+                """,
+                tuple(qids),
+            ).fetchall()
+            for er in erows:
+                linked_ev_map.setdefault(int(er["question_id"]), dict(er))
+        if qids and _table_exists(conn, "question_misconceptions"):
+            placeholders = ",".join("?" for _ in qids)
+            mrows = conn.execute(
+                f"""
+                SELECT qm.*,
+                       sc.source_locator AS chunk_locator,
+                       sc.content AS chunk_content,
+                       sd.original_filename AS source_filename
+                FROM question_misconceptions AS qm
+                LEFT JOIN source_chunks AS sc ON sc.chunk_id = qm.supporting_chunk_id
+                LEFT JOIN source_documents AS sd ON sd.document_id = sc.document_id
+                WHERE qm.question_id IN ({placeholders})
+                """,
+                tuple(qids),
+            ).fetchall()
+            for mr in mrows:
+                misc_map[(int(mr["question_id"]), str(mr["option_key"]).upper())] = dict(mr)
 
     has_diagnostics = len(diag_map) > 0
     total_credit = 0.0
@@ -1562,6 +1733,14 @@ def get_attempt_details(
         is_correct = bool(ans["is_correct"])
         diag = diag_map.get(qid)
         linked_ev = linked_ev_map.get(qid)
+        matched_misc = (
+            misc_map.get((qid, str(selected).upper()))
+            if (not is_correct and not is_unanswered and selected)
+            else None
+        )
+        misc_verified = bool(matched_misc and int(matched_misc.get("verified") or 0) == 1)
+        raw_misc_label = str(matched_misc.get("misconception_label") or "unclassified") if matched_misc else "unclassified"
+        effective_misc_label = raw_misc_label if (misc_verified and raw_misc_label != "unclassified") else "unclassified"
 
         q_entry: dict[str, Any] = {
             "question_number": idx,
@@ -1576,6 +1755,30 @@ def get_attempt_details(
             "is_correct": is_correct,
             "is_unanswered": is_unanswered,
             "explanation": ans["explanation"],
+            "misconception_label": effective_misc_label,
+            "misconception_verified": misc_verified and effective_misc_label != "unclassified",
+            "misconception_description": (
+                str(matched_misc.get("description") or "")
+                if (matched_misc and not is_correct and not is_unanswered)
+                else ""
+            ),
+            "misconception_correction": (
+                str(matched_misc.get("corrective_explanation") or "")
+                if (matched_misc and not is_correct and not is_unanswered)
+                else ""
+            ),
+            "misconception_chunk_id": (
+                matched_misc.get("supporting_chunk_id")
+                if (matched_misc and matched_misc.get("supporting_chunk_id"))
+                else None
+            ),
+            "misconception_quote": str(matched_misc.get("evidence_quote") or "") if matched_misc else "",
+            "misconception_locator": (
+                str(matched_misc.get("chunk_locator") or "") if matched_misc else ""
+            ),
+            "misconception_source_file": (
+                str(matched_misc.get("source_filename") or "") if matched_misc else ""
+            ),
         }
         ev_quote = ""
         ev_locator = ""
@@ -1597,6 +1800,16 @@ def get_attempt_details(
                 ev_locator = str(linked_ev.get("source_locator") or linked_ev.get("chunk_locator") or "")
                 ev_source = str(linked_ev.get("original_filename") or "")
                 ev_chunk_id = linked_ev.get("chunk_id")
+            stored_err_class = str(diag.get("error_class") or "").strip().lower()
+            if not stored_err_class:
+                stored_err_class = scoring.classify_answer_signal(
+                    is_correct=is_correct,
+                    is_unanswered=is_unanswered,
+                    confidence=conf_val,
+                    time_seconds=t_sec,
+                    hint_level=rung_lvl,
+                    verified_misconception_label=effective_misc_label if q_entry["misconception_verified"] else None,
+                )
             q_entry.update(
                 {
                     "hint_level": rung_lvl,
@@ -1607,6 +1820,8 @@ def get_attempt_details(
                     "evidence_quote": ev_quote,
                     "evidence_locator": ev_locator,
                     "evidence_source": ev_source,
+                    "error_class": stored_err_class,
+                    "error_signal_meta": scoring.get_error_signal_meta(stored_err_class),
                     "next_step_feedback": scoring.build_next_step_feedback(
                         is_correct=is_correct,
                         is_unanswered=is_unanswered,
@@ -1616,15 +1831,25 @@ def get_attempt_details(
                     ),
                 }
             )
-        elif linked_ev is not None:
-            q_entry.update(
-                {
-                    "evidence_chunk_id": linked_ev.get("chunk_id"),
-                    "evidence_quote": str(linked_ev.get("evidence_quote") or ""),
-                    "evidence_locator": str(linked_ev.get("source_locator") or linked_ev.get("chunk_locator") or ""),
-                    "evidence_source": str(linked_ev.get("original_filename") or ""),
-                }
+        else:
+            fallback_err_class = scoring.classify_answer_signal(
+                is_correct=is_correct,
+                is_unanswered=is_unanswered,
+                confidence=None,
+                time_seconds=None,
+                verified_misconception_label=effective_misc_label if q_entry["misconception_verified"] else None,
             )
+            q_entry["error_class"] = fallback_err_class
+            q_entry["error_signal_meta"] = scoring.get_error_signal_meta(fallback_err_class)
+            if linked_ev is not None:
+                q_entry.update(
+                    {
+                        "evidence_chunk_id": linked_ev.get("chunk_id"),
+                        "evidence_quote": str(linked_ev.get("evidence_quote") or ""),
+                        "evidence_locator": str(linked_ev.get("source_locator") or linked_ev.get("chunk_locator") or ""),
+                        "evidence_source": str(linked_ev.get("original_filename") or ""),
+                    }
+                )
         per_question.append(q_entry)
 
     total_q = int(attempt["total_questions"])
@@ -1639,6 +1864,7 @@ def get_attempt_details(
     )
     attempt["attempted_at_local"] = to_local(attempt.get("attempted_at"))
     attempt["quiz_code"] = format_quiz_code(int(attempt["quiz_id"]))
+    attempt["attempt_origin"] = attempt_origin_val
     attempt["per_question"] = per_question
     attempt["has_diagnostics"] = has_diagnostics
     attempt["credit_preset"] = credit_preset
@@ -2036,11 +2262,14 @@ def save_grounded_draft_quiz(
     prompt_version: str = "grounded-v2",
     question_style: str = "Conceptual",
     bloom_level: str = "Understand",
+    source_type: str = "ai_grounded",
     db_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Persist grounded draft questions, evidence receipts, audits, and provenance events atomically."""
     if not questions:
         raise ValueError("Grounded draft requires at least 1 validated question.")
+    valid_src_types = {"ai_generated", "ai_grounded", "manual", "seed", "bank_import", "adaptive"}
+    safe_source_type = source_type if source_type in valid_src_types else "ai_grounded"
     init_course_brain_db(db_path)
 
     with get_conn(db_path) as conn:
@@ -2059,9 +2288,9 @@ def save_grounded_draft_quiz(
         conn.execute(
             """
             INSERT INTO quiz_workflow (quiz_id, status, quiz_code, source_type)
-            VALUES (?, 'draft', NULL, 'ai_grounded')
+            VALUES (?, 'draft', NULL, ?)
             """,
-            (quiz_id,),
+            (quiz_id, safe_source_type),
         )
 
         qids: list[int] = []
@@ -2170,6 +2399,15 @@ def save_grounded_draft_quiz(
                         str(cits),
                         str(ev.get("source_locator") or ""),
                     ),
+                )
+
+            misc_items = q.get("distractor_misconceptions")
+            if misc_items and _table_exists(conn, "question_misconceptions"):
+                _upsert_question_misconceptions_conn(
+                    conn,
+                    qid,
+                    str(q["correct_option"]).upper(),
+                    misc_items,
                 )
 
             audits_to_store = audit_history or ([q["audit_report"]] if q.get("audit_report") else [])
@@ -3372,6 +3610,23 @@ def get_receipts_queue(
                 item["latest_audit"] = a_d
             else:
                 item["latest_audit"] = None
+
+            if _table_exists(conn, "question_misconceptions"):
+                mrows = conn.execute(
+                    """
+                    SELECT qm.*, sc.source_locator AS chunk_locator
+                    FROM question_misconceptions AS qm
+                    LEFT JOIN source_chunks AS sc ON sc.chunk_id = qm.supporting_chunk_id
+                    WHERE qm.question_id = ?
+                    ORDER BY qm.option_key ASC
+                    """,
+                    (qid,),
+                ).fetchall()
+                item["misconceptions"] = [
+                    {**dict(mr), "verified": bool(mr["verified"])} for mr in mrows
+                ]
+            else:
+                item["misconceptions"] = []
             results.append(item)
     return results
 
@@ -3684,5 +3939,810 @@ def get_faculty_hint_analytics(
         "avg_time_seconds": round(total_time / total_diag, 1) if total_diag else 0.0,
         "by_quiz": quiz_rows,
     }
+
+
+# ---------------------------------------------------------------------------
+# Feature 4 — Misconception DNA Persistence, Radar & Student Study Snapshots
+# ---------------------------------------------------------------------------
+
+
+def _upsert_question_misconceptions_conn(
+    conn: sqlite3.Connection,
+    question_id: int,
+    correct_option: str,
+    items: Any,
+) -> list[dict[str, Any]]:
+    """Validate and upsert per-option distractor misconceptions inside an open transaction."""
+    if not items:
+        return []
+    validated_payload = QuestionMisconceptionsPayload.model_validate(
+        {
+            "question_id": int(question_id),
+            "correct_option": str(correct_option).strip().upper(),
+            "items": list(items),
+        }
+    )
+    valid_cids = {
+        int(r["chunk_id"])
+        for r in conn.execute("SELECT chunk_id FROM source_chunks").fetchall()
+    }
+    saved: list[dict[str, Any]] = []
+    for item in validated_payload.items:
+        safe_cid = (
+            int(item.supporting_chunk_id)
+            if (item.supporting_chunk_id is not None and int(item.supporting_chunk_id) in valid_cids)
+            else None
+        )
+        is_unclassified = item.misconception_label == "unclassified"
+        verified_int = 0 if is_unclassified else (1 if item.verified else 0)
+        src_val = "unclassified" if is_unclassified else item.source
+        conn.execute(
+            """
+            INSERT INTO question_misconceptions (
+                question_id, option_key, misconception_label, description,
+                corrective_explanation, supporting_chunk_id, evidence_quote,
+                verified, source, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(question_id, option_key) DO UPDATE SET
+                misconception_label = excluded.misconception_label,
+                description = excluded.description,
+                corrective_explanation = excluded.corrective_explanation,
+                supporting_chunk_id = excluded.supporting_chunk_id,
+                evidence_quote = excluded.evidence_quote,
+                verified = excluded.verified,
+                source = excluded.source,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                int(question_id),
+                item.option_key,
+                item.misconception_label,
+                item.description,
+                item.corrective_explanation,
+                safe_cid,
+                item.evidence_quote,
+                verified_int,
+                src_val,
+            ),
+        )
+        saved.append(
+            {
+                "question_id": int(question_id),
+                "option_key": item.option_key,
+                "misconception_label": item.misconception_label,
+                "description": item.description,
+                "corrective_explanation": item.corrective_explanation,
+                "supporting_chunk_id": safe_cid,
+                "evidence_quote": item.evidence_quote,
+                "verified": bool(verified_int),
+                "source": src_val,
+            }
+        )
+    return saved
+
+
+def save_question_misconceptions(
+    question_id: int,
+    items: Any,
+    *,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Validate and persist distractor misconception metadata for one question."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        qrow = conn.execute(
+            "SELECT correct_option FROM questions WHERE question_id = ?",
+            (int(question_id),),
+        ).fetchone()
+        if qrow is None:
+            raise ValueError(f"Unknown question_id: {question_id}.")
+        return _upsert_question_misconceptions_conn(
+            conn,
+            int(question_id),
+            str(qrow["correct_option"]),
+            items,
+        )
+
+
+def get_question_misconceptions(
+    question_id: int,
+    *,
+    verified_only: bool = False,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return distractor misconception rows for a single question ordered A..D."""
+    init_course_brain_db(db_path)
+    clause = "WHERE qm.question_id = ?"
+    if verified_only:
+        clause += " AND qm.verified = 1 AND qm.misconception_label != 'unclassified'"
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT qm.*,
+                   sc.source_locator AS chunk_locator,
+                   sc.content AS chunk_content,
+                   sd.original_filename AS source_filename
+            FROM question_misconceptions AS qm
+            LEFT JOIN source_chunks AS sc ON sc.chunk_id = qm.supporting_chunk_id
+            LEFT JOIN source_documents AS sd ON sd.document_id = sc.document_id
+            {clause}
+            ORDER BY qm.option_key ASC
+            """,
+            (int(question_id),),
+        ).fetchall()
+    return [{**dict(r), "verified": bool(r["verified"])} for r in rows]
+
+
+def get_misconceptions_for_questions(
+    question_ids: list[int] | tuple[int, ...],
+    *,
+    db_path: str | Path | None = None,
+) -> dict[int, dict[str, dict[str, Any]]]:
+    """Return nested `{question_id: {option_key: misconception_dict}}` map."""
+    if not question_ids:
+        return {}
+    init_course_brain_db(db_path)
+    clean_ids = [int(x) for x in question_ids]
+    ph = ",".join("?" for _ in clean_ids)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT qm.*,
+                   sc.source_locator AS chunk_locator,
+                   sd.original_filename AS source_filename
+            FROM question_misconceptions AS qm
+            LEFT JOIN source_chunks AS sc ON sc.chunk_id = qm.supporting_chunk_id
+            LEFT JOIN source_documents AS sd ON sd.document_id = sc.document_id
+            WHERE qm.question_id IN ({ph})
+            ORDER BY qm.option_key ASC
+            """,
+            tuple(clean_ids),
+        ).fetchall()
+    grouped: dict[int, dict[str, dict[str, Any]]] = {}
+    for r in rows:
+        d = {**dict(r), "verified": bool(r["verified"])}
+        grouped.setdefault(int(r["question_id"]), {})[str(r["option_key"]).upper()] = d
+    return grouped
+
+
+def get_student_timed_history(
+    student_name: str,
+    *,
+    db_path: str | Path | None = None,
+) -> tuple[float | None, int]:
+    """Return `(median_seconds, timed_response_count)` strictly for one student."""
+    init_course_brain_db(db_path)
+    cleaned = " ".join(student_name.strip().split())
+    if not cleaned:
+        return None, 0
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT aqd.time_seconds
+            FROM attempt_question_diagnostics AS aqd
+            INNER JOIN attempts AS a ON a.attempt_id = aqd.attempt_id
+            WHERE LOWER(a.student_name) = LOWER(?)
+              AND aqd.time_seconds > 0.0
+            """,
+            (cleaned,),
+        ).fetchall()
+    vals = [float(r["time_seconds"]) for r in rows]
+    if not vals:
+        return None, 0
+    return float(statistics.median(vals)), len(vals)
+
+
+def get_misconception_radar_data(
+    *,
+    subject: str | None = None,
+    topic: str | None = None,
+    concept: str | None = None,
+    origin_filter: str = "all",
+    min_sample: int | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Return aggregate cohort Misconception Radar analytics (ZERO student PII rows).
+
+    Enforces `min_sample` before presenting percentages as reliable cohort signals,
+    tracks seeded vs live attempt counts, confidence breakdowns, affected questions,
+    linked corrective Course Brain passages, and recent-vs-earlier trend deltas.
+    """
+    init_course_brain_db(db_path)
+    threshold = max(2, int(min_sample if min_sample is not None else config.get_radar_min_sample()))
+
+    clauses: list[str] = []
+    params: list[Any] = []
+    if subject and subject != "All subjects":
+        clauses.append("q.subject = ?")
+        params.append(subject)
+    if topic and topic != "All topics":
+        clauses.append("q.topic = ?")
+        params.append(topic)
+    if concept and concept != "All concepts":
+        clauses.append("COALESCE(qi.concept, q.topic) = ?")
+        params.append(concept)
+    if origin_filter in ("seeded_demo", "live_demo"):
+        clauses.append("COALESCE(ao.origin, 'live_demo') = ?")
+        params.append(origin_filter)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with get_conn(db_path) as conn:
+        attempt_rows = conn.execute(
+            f"""
+            SELECT DISTINCT
+                a.attempt_id,
+                a.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                a.percentage,
+                a.attempted_at,
+                COALESCE(ao.origin, 'live_demo') AS attempt_origin
+            FROM attempts AS a
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            LEFT JOIN attempt_origin AS ao ON ao.attempt_id = a.attempt_id
+            LEFT JOIN questions AS qs ON qs.quiz_id = q.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            {where_sql}
+            ORDER BY a.attempt_id ASC
+            """,
+            tuple(params),
+        ).fetchall()
+
+        attempt_ids = [int(r["attempt_id"]) for r in attempt_rows]
+        seeded_count = sum(1 for r in attempt_rows if str(r["attempt_origin"]) == "seeded_demo")
+        live_count = len(attempt_rows) - seeded_count
+        cohort_attempts = len(attempt_rows)
+        meets_threshold = cohort_attempts >= threshold
+
+        # Compute earliest vs recent half attempt ID split for trend analysis
+        split_idx = max(1, cohort_attempts // 2) if cohort_attempts >= 2 else 1
+        early_attempt_ids = set(attempt_ids[:split_idx]) if cohort_attempts >= 2 else set()
+        recent_attempt_ids = set(attempt_ids[split_idx:]) if cohort_attempts >= 2 else set()
+
+        ans_clauses = list(clauses)
+        ans_params = list(params)
+        ans_where = f"WHERE {' AND '.join(ans_clauses)}" if ans_clauses else ""
+
+        detail_rows = conn.execute(
+            f"""
+            SELECT
+                aa.attempt_id,
+                aa.question_id,
+                aa.selected_option,
+                aa.is_correct,
+                q.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                qs.question_text,
+                qs.option_a,
+                qs.option_b,
+                qs.option_c,
+                qs.option_d,
+                qs.correct_option,
+                COALESCE(qi.concept, q.topic) AS concept,
+                COALESCE(qi.review_status, 'approved') AS review_status,
+                COALESCE(aqd.confidence, 'unset') AS confidence,
+                aqd.error_class,
+                qm.misconception_id,
+                COALESCE(qm.misconception_label, 'unclassified') AS misconception_label,
+                COALESCE(qm.verified, 0) AS misc_verified,
+                COALESCE(qm.description, '') AS misc_description,
+                COALESCE(qm.corrective_explanation, '') AS misc_correction,
+                COALESCE(qm.supporting_chunk_id, qe.chunk_id) AS linked_chunk_id,
+                COALESCE(NULLIF(qm.evidence_quote, ''), COALESCE(qe.evidence_quote, '')) AS linked_quote,
+                COALESCE(sc_m.source_locator, COALESCE(qe.source_locator, '')) AS linked_locator,
+                COALESCE(sd_m.original_filename, COALESCE(sd_e.original_filename, '')) AS linked_file
+            FROM attempt_answers AS aa
+            INNER JOIN attempts AS a ON a.attempt_id = aa.attempt_id
+            INNER JOIN questions AS qs ON qs.question_id = aa.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            LEFT JOIN attempt_origin AS ao ON ao.attempt_id = a.attempt_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            LEFT JOIN attempt_question_diagnostics AS aqd
+                ON aqd.attempt_id = aa.attempt_id AND aqd.question_id = aa.question_id
+            LEFT JOIN question_misconceptions AS qm
+                ON qm.question_id = aa.question_id AND qm.option_key = aa.selected_option
+            LEFT JOIN source_chunks AS sc_m ON sc_m.chunk_id = qm.supporting_chunk_id
+            LEFT JOIN source_documents AS sd_m ON sd_m.document_id = sc_m.document_id
+            LEFT JOIN question_evidence AS qe ON qe.question_id = qs.question_id
+            LEFT JOIN source_chunks AS sc_e ON sc_e.chunk_id = qe.chunk_id
+            LEFT JOIN source_documents AS sd_e ON sd_e.document_id = sc_e.document_id
+            {ans_where}
+            ORDER BY aa.attempt_id DESC, aa.question_id ASC
+            """,
+            tuple(ans_params),
+        ).fetchall()
+
+        pending_review_cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM question_intelligence AS qi
+                INNER JOIN questions AS qs ON qs.question_id = qi.question_id
+                INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+                WHERE qi.review_status IN ('needs_review', 'draft')
+                  AND (? IS NULL OR ? = 'All subjects' OR q.subject = ?)
+                """,
+                (subject, subject, subject),
+            ).fetchone()["cnt"]
+        )
+
+    label_buckets: dict[str, dict[str, Any]] = {}
+    wrong_items_total = 0
+    verified_misc_hits = 0
+    error_class_counts: dict[str, int] = {
+        "likely_misconception": 0,
+        "knowledge_gap": 0,
+        "careless_slip": 0,
+        "possible_lucky_guess": 0,
+        "understood": 0,
+        "unclassified": 0,
+    }
+    question_hotspots: dict[int, dict[str, Any]] = {}
+    seen_attempt_label: set[tuple[int, str]] = set()
+    seen_early_attempt_label: dict[str, set[int]] = {}
+    seen_recent_attempt_label: dict[str, set[int]] = {}
+    seen_pair_keys: set[tuple[int, int]] = set()
+
+    for r in detail_rows:
+        aid = int(r["attempt_id"])
+        qid = int(r["question_id"])
+        # Prevent duplicate joins when a question has multiple question_evidence rows
+        if (aid, qid) in seen_pair_keys:
+            continue
+        seen_pair_keys.add((aid, qid))
+
+        err_cls = str(r["error_class"] or "unclassified")
+        if err_cls not in error_class_counts:
+            err_cls = "unclassified"
+        error_class_counts[err_cls] += 1
+
+        sel = r["selected_option"]
+        is_corr = bool(r["is_correct"])
+        if is_corr or sel is None:
+            continue
+
+        wrong_items_total += 1
+        conf_key = str(r["confidence"] or "unset").lower()
+        if conf_key not in ("guess", "sure", "certain", "unset"):
+            conf_key = "unset"
+
+        q_bucket = question_hotspots.setdefault(
+            qid,
+            {
+                "question_id": qid,
+                "quiz_code": format_quiz_code(int(r["quiz_id"])),
+                "subject": str(r["subject"]),
+                "topic": str(r["topic"]),
+                "concept": str(r["concept"]),
+                "question_text": str(r["question_text"]),
+                "correct_option": str(r["correct_option"]),
+                "wrong_count": 0,
+                "high_conf_wrong": 0,
+                "distractors": {},
+            },
+        )
+        q_bucket["wrong_count"] += 1
+        if conf_key in ("sure", "certain"):
+            q_bucket["high_conf_wrong"] += 1
+        q_bucket["distractors"][str(sel)] = q_bucket["distractors"].get(str(sel), 0) + 1
+
+        is_verified = bool(int(r["misc_verified"] or 0))
+        label = str(r["misconception_label"] or "unclassified").strip().lower()
+        if not is_verified or label == "unclassified":
+            continue
+
+        verified_misc_hits += 1
+        bucket = label_buckets.setdefault(
+            label,
+            {
+                "misconception_label": label,
+                "selection_count": 0,
+                "attempt_ids": set(),
+                "confidence": {"guess": 0, "sure": 0, "certain": 0, "unset": 0},
+                "subjects": set(),
+                "topics": set(),
+                "concepts": set(),
+                "affected_questions": {},
+                "sample_description": str(r["misc_description"] or ""),
+                "sample_correction": str(r["misc_correction"] or ""),
+                "linked_passage": None,
+            },
+        )
+        bucket["selection_count"] += 1
+        bucket["attempt_ids"].add(aid)
+        bucket["confidence"][conf_key] += 1
+        bucket["subjects"].add(str(r["subject"]))
+        bucket["topics"].add(str(r["topic"]))
+        bucket["concepts"].add(str(r["concept"]))
+
+        if (aid, label) not in seen_attempt_label:
+            seen_attempt_label.add((aid, label))
+            if aid in early_attempt_ids:
+                seen_early_attempt_label.setdefault(label, set()).add(aid)
+            if aid in recent_attempt_ids:
+                seen_recent_attempt_label.setdefault(label, set()).add(aid)
+
+        if bucket["linked_passage"] is None and r["linked_chunk_id"] is not None:
+            bucket["linked_passage"] = {
+                "chunk_id": int(r["linked_chunk_id"]),
+                "original_filename": str(r["linked_file"] or "Course Notes"),
+                "source_locator": str(r["linked_locator"] or ""),
+                "quote": str(r["linked_quote"] or ""),
+            }
+
+        aq = bucket["affected_questions"].setdefault(
+            qid,
+            {
+                "question_id": qid,
+                "quiz_code": format_quiz_code(int(r["quiz_id"])),
+                "subject": str(r["subject"]),
+                "topic": str(r["topic"]),
+                "question_text": str(r["question_text"]),
+                "option_key": str(sel),
+                "option_text": str(r[f"option_{str(sel).lower()}"]),
+                "hits": 0,
+            },
+        )
+        aq["hits"] += 1
+
+    patterns: list[dict[str, Any]] = []
+    for label, b in label_buckets.items():
+        att_cnt = len(b["attempt_ids"])
+        early_cnt = len(seen_early_attempt_label.get(label, set()))
+        recent_cnt = len(seen_recent_attempt_label.get(label, set()))
+        early_rate = round((early_cnt / len(early_attempt_ids)) * 100.0, 1) if early_attempt_ids else 0.0
+        recent_rate = round((recent_cnt / len(recent_attempt_ids)) * 100.0, 1) if recent_attempt_ids else 0.0
+        trend_delta = round(recent_rate - early_rate, 1) if (cohort_attempts >= threshold and early_attempt_ids and recent_attempt_ids) else None
+
+        affected_list = sorted(b["affected_questions"].values(), key=lambda x: (-x["hits"], x["question_id"]))
+        patterns.append(
+            {
+                "misconception_label": label,
+                "selection_count": int(b["selection_count"]),
+                "attempts_affected": att_cnt,
+                "attempts_affected_pct": round((att_cnt / cohort_attempts) * 100.0, 1) if (meets_threshold and cohort_attempts) else None,
+                "early_rate_pct": early_rate if meets_threshold else None,
+                "recent_rate_pct": recent_rate if meets_threshold else None,
+                "trend_delta_pct": trend_delta,
+                "confidence": b["confidence"],
+                "subjects": sorted(b["subjects"]),
+                "topics": sorted(b["topics"]),
+                "concepts": sorted(b["concepts"]),
+                "sample_description": b["sample_description"],
+                "sample_correction": b["sample_correction"],
+                "linked_passage": b["linked_passage"],
+                "affected_questions": affected_list,
+                "recommended_reteach_topic": (
+                    f"{sorted(b['subjects'])[0]} — {sorted(b['topics'])[0]} ({label})"
+                    if b["subjects"] and b["topics"]
+                    else label
+                ),
+            }
+        )
+
+    patterns.sort(key=lambda p: (-p["attempts_affected"], -p["selection_count"], p["misconception_label"]))
+    high_error_questions = sorted(
+        question_hotspots.values(),
+        key=lambda q: (-q["wrong_count"], -q["high_conf_wrong"], q["question_id"]),
+    )
+
+    recommended_reteach_topics: list[dict[str, Any]] = []
+    seen_rt: set[tuple[str, str]] = set()
+    for pat in patterns:
+        for t_item in pat["affected_questions"]:
+            key_st = (t_item["subject"], t_item["topic"])
+            if key_st in seen_rt:
+                continue
+            seen_rt.add(key_st)
+            recommended_reteach_topics.append(
+                {
+                    "subject": t_item["subject"],
+                    "topic": t_item["topic"],
+                    "dominant_misconception": pat["misconception_label"],
+                    "attempts_affected": pat["attempts_affected"],
+                }
+            )
+            if len(recommended_reteach_topics) >= 5:
+                break
+
+    return {
+        "cohort_attempts": cohort_attempts,
+        "seeded_attempts": seeded_count,
+        "live_attempts": live_count,
+        "min_sample_threshold": threshold,
+        "meets_sample_threshold": meets_threshold,
+        "wrong_responses_total": wrong_items_total,
+        "verified_misconception_hits": verified_misc_hits,
+        "pending_review_count": pending_review_cnt,
+        "error_class_counts": error_class_counts,
+        "misconception_patterns": patterns,
+        "high_error_questions": high_error_questions[:10],
+        "recommended_reteach_topics": recommended_reteach_topics,
+    }
+
+
+def get_student_study_snapshot(
+    student_name: str,
+    *,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Return a strictly single-student study snapshot (zero cross-student exposure)."""
+    init_course_brain_db(db_path)
+    cleaned = " ".join(student_name.strip().split())
+    if not cleaned:
+        return {
+            "student_name": "",
+            "attempt_count": 0,
+            "answered_count": 0,
+            "latest_attempt_at": "",
+            "strengths": [],
+            "concepts_to_revisit": [],
+            "repeated_misconceptions": [],
+            "reading_pointers": [],
+            "practice_quizzes": [],
+            "due_daily5": [],
+            "signal_summary": {},
+        }
+
+    with get_conn(db_path) as conn:
+        attempts_rows = conn.execute(
+            """
+            SELECT a.attempt_id, a.quiz_id, a.percentage, a.attempted_at, q.subject, q.topic, q.difficulty
+            FROM attempts AS a
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            WHERE LOWER(a.student_name) = LOWER(?)
+            ORDER BY a.attempt_id DESC
+            """,
+            (cleaned,),
+        ).fetchall()
+
+        ans_rows = conn.execute(
+            """
+            SELECT
+                aa.attempt_id,
+                aa.question_id,
+                aa.selected_option,
+                aa.is_correct,
+                q.quiz_id,
+                q.subject,
+                q.topic,
+                COALESCE(qi.concept, q.topic) AS concept,
+                qs.question_text,
+                qs.correct_option,
+                aqd.confidence,
+                aqd.error_class,
+                qm.misconception_label,
+                qm.verified AS misc_verified,
+                qm.corrective_explanation,
+                COALESCE(qm.supporting_chunk_id, qe.chunk_id) AS chunk_id,
+                COALESCE(NULLIF(qm.evidence_quote, ''), COALESCE(qe.evidence_quote, '')) AS evidence_quote,
+                COALESCE(sc_m.source_locator, COALESCE(qe.source_locator, '')) AS source_locator,
+                COALESCE(sd_m.original_filename, COALESCE(sd_e.original_filename, '')) AS source_file
+            FROM attempt_answers AS aa
+            INNER JOIN attempts AS a ON a.attempt_id = aa.attempt_id
+            INNER JOIN questions AS qs ON qs.question_id = aa.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            LEFT JOIN attempt_question_diagnostics AS aqd
+                ON aqd.attempt_id = aa.attempt_id AND aqd.question_id = aa.question_id
+            LEFT JOIN question_misconceptions AS qm
+                ON qm.question_id = aa.question_id AND qm.option_key = aa.selected_option
+            LEFT JOIN source_chunks AS sc_m ON sc_m.chunk_id = qm.supporting_chunk_id
+            LEFT JOIN source_documents AS sd_m ON sd_m.document_id = sc_m.document_id
+            LEFT JOIN question_evidence AS qe ON qe.question_id = qs.question_id
+            LEFT JOIN source_chunks AS sc_e ON sc_e.chunk_id = qe.chunk_id
+            LEFT JOIN source_documents AS sd_e ON sd_e.document_id = sc_e.document_id
+            WHERE LOWER(a.student_name) = LOWER(?)
+            ORDER BY aa.attempt_id DESC, aa.question_id ASC
+            """,
+            (cleaned,),
+        ).fetchall()
+
+        due_daily5: list[dict[str, Any]] = []
+        if _table_exists(conn, "student_review_schedule"):
+            try:
+                due_rows = conn.execute(
+                    """
+                    SELECT srs.question_id, srs.next_due_at, qs.question_text, q.subject, q.topic, q.quiz_id
+                    FROM student_review_schedule AS srs
+                    INNER JOIN questions AS qs ON qs.question_id = srs.question_id
+                    INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+                    WHERE LOWER(srs.student_name) = LOWER(?)
+                      AND datetime(srs.next_due_at) <= datetime('now')
+                    ORDER BY srs.next_due_at ASC
+                    LIMIT 5
+                    """,
+                    (cleaned,),
+                ).fetchall()
+                due_daily5 = [dict(r) for r in due_rows]
+            except sqlite3.Error:
+                due_daily5 = []
+
+        approved_quizzes = conn.execute(
+            """
+            SELECT q.quiz_id, q.subject, q.topic, q.difficulty, COUNT(qs.question_id) AS question_count
+            FROM quizzes AS q
+            INNER JOIN questions AS qs ON qs.quiz_id = q.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
+            WHERE COALESCE(qw.status, 'published') = 'published'
+            GROUP BY q.quiz_id
+            ORDER BY q.quiz_id DESC
+            """
+        ).fetchall()
+
+    concept_stats: dict[tuple[str, str], dict[str, Any]] = {}
+    misc_freq: dict[str, dict[str, Any]] = {}
+    reading_map: dict[tuple[str, str], dict[str, Any]] = {}
+    signal_summary: dict[str, int] = {}
+    seen_pairs: set[tuple[int, int]] = set()
+    answered_count = 0
+
+    for r in ans_rows:
+        key_aq = (int(r["attempt_id"]), int(r["question_id"]))
+        if key_aq in seen_pairs:
+            continue
+        seen_pairs.add(key_aq)
+
+        sig = str(r["error_class"] or "unclassified")
+        signal_summary[sig] = signal_summary.get(sig, 0) + 1
+
+        if r["selected_option"] is not None:
+            answered_count += 1
+
+        ckey = (str(r["subject"]), str(r["concept"]))
+        cb = concept_stats.setdefault(
+            ckey,
+            {"subject": str(r["subject"]), "concept": str(r["concept"]), "total": 0, "correct": 0, "missed": 0},
+        )
+        cb["total"] += 1
+        if bool(r["is_correct"]):
+            cb["correct"] += 1
+        else:
+            cb["missed"] += 1
+            if r["chunk_id"] is not None and r["evidence_quote"]:
+                rp_key = (str(r["source_file"]), str(r["source_locator"]))
+                reading_map.setdefault(
+                    rp_key,
+                    {
+                        "subject": str(r["subject"]),
+                        "concept": str(r["concept"]),
+                        "chunk_id": int(r["chunk_id"]),
+                        "original_filename": str(r["source_file"] or "Course Notes"),
+                        "source_locator": str(r["source_locator"] or ""),
+                        "quote": str(r["evidence_quote"] or "")[:240],
+                    },
+                )
+            if r["selected_option"] is not None and bool(int(r["misc_verified"] or 0)):
+                lbl = str(r["misconception_label"] or "unclassified").strip().lower()
+                if lbl != "unclassified":
+                    mb = misc_freq.setdefault(
+                        lbl,
+                        {
+                            "misconception_label": lbl,
+                            "occurrences": 0,
+                            "subjects": set(),
+                            "sample_correction": str(r["corrective_explanation"] or ""),
+                        },
+                    )
+                    mb["occurrences"] += 1
+                    mb["subjects"].add(str(r["subject"]))
+
+    strengths: list[dict[str, Any]] = []
+    concepts_to_revisit: list[dict[str, Any]] = []
+    for cb in concept_stats.values():
+        acc = round((cb["correct"] / cb["total"]) * 100.0, 1) if cb["total"] else 0.0
+        entry = {**cb, "accuracy_pct": acc}
+        if cb["missed"] > 0 or acc < 75.0:
+            concepts_to_revisit.append(entry)
+        if cb["correct"] > 0 and acc >= 75.0:
+            strengths.append(entry)
+
+    strengths.sort(key=lambda x: (-x["accuracy_pct"], -x["correct"]))
+    concepts_to_revisit.sort(key=lambda x: (x["accuracy_pct"], -x["missed"]))
+
+    weak_subjects = {c["subject"] for c in concepts_to_revisit}
+    practice_quizzes = [
+        {
+            "quiz_id": int(qz["quiz_id"]),
+            "quiz_code": format_quiz_code(int(qz["quiz_id"])),
+            "subject": str(qz["subject"]),
+            "topic": str(qz["topic"]),
+            "difficulty": str(qz["difficulty"]),
+            "question_count": int(qz["question_count"]),
+        }
+        for qz in approved_quizzes
+        if (not weak_subjects or str(qz["subject"]) in weak_subjects)
+    ][:4]
+
+    repeated_misconceptions = [
+        {
+            "misconception_label": lbl,
+            "occurrences": m["occurrences"],
+            "subjects": sorted(m["subjects"]),
+            "sample_correction": m["sample_correction"],
+        }
+        for lbl, m in sorted(misc_freq.items(), key=lambda kv: (-kv[1]["occurrences"], kv[0]))
+    ]
+
+    latest_ts = to_local(attempts_rows[0]["attempted_at"]) if attempts_rows else ""
+    return {
+        "student_name": cleaned,
+        "attempt_count": len(attempts_rows),
+        "answered_count": answered_count,
+        "latest_attempt_at": latest_ts,
+        "strengths": strengths[:6],
+        "concepts_to_revisit": concepts_to_revisit[:6],
+        "repeated_misconceptions": repeated_misconceptions[:6],
+        "reading_pointers": list(reading_map.values())[:5],
+        "practice_quizzes": practice_quizzes,
+        "due_daily5": due_daily5,
+        "signal_summary": signal_summary,
+    }
+
+
+def get_faculty_insight_snapshot(
+    *,
+    subject: str | None = None,
+    origin_filter: str = "all",
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Assemble grounded cohort data for the downloadable Faculty Insight Report."""
+    radar = get_misconception_radar_data(
+        subject=subject,
+        origin_filter=origin_filter,
+        db_path=db_path,
+    )
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        pending_items = conn.execute(
+            """
+            SELECT qs.question_id, qs.question_text, q.quiz_id, q.subject, q.topic,
+                   qi.review_status, qi.evidence_status
+            FROM question_intelligence AS qi
+            INNER JOIN questions AS qs ON qs.question_id = qi.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            WHERE qi.review_status IN ('needs_review', 'draft')
+              AND (? IS NULL OR ? = 'All subjects' OR q.subject = ?)
+            ORDER BY qs.question_id DESC
+            LIMIT 15
+            """,
+            (subject, subject, subject),
+        ).fetchall()
+
+        concept_perf = conn.execute(
+            """
+            SELECT
+                q.subject,
+                COALESCE(qi.concept, q.topic) AS concept,
+                COUNT(*) AS responses,
+                SUM(aa.is_correct) AS correct_cnt,
+                ROUND(100.0 * SUM(aa.is_correct) / COUNT(*), 1) AS accuracy_pct
+            FROM attempt_answers AS aa
+            INNER JOIN attempts AS a ON a.attempt_id = aa.attempt_id
+            INNER JOIN questions AS qs ON qs.question_id = aa.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            LEFT JOIN attempt_origin AS ao ON ao.attempt_id = a.attempt_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE (? IS NULL OR ? = 'All subjects' OR q.subject = ?)
+              AND (? = 'all' OR COALESCE(ao.origin, 'live_demo') = ?)
+            GROUP BY q.subject, COALESCE(qi.concept, q.topic)
+            ORDER BY accuracy_pct ASC, responses DESC
+            LIMIT 10
+            """,
+            (subject, subject, subject, origin_filter, origin_filter),
+        ).fetchall()
+
+    return {
+        "subject_filter": subject or "All subjects",
+        "origin_filter": origin_filter,
+        "radar": radar,
+        "hardest_concepts": [dict(r) for r in concept_perf],
+        "items_needing_review": [dict(r) for r in pending_items],
+    }
+
 
 

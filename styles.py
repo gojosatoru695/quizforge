@@ -422,34 +422,64 @@ def render_review_card(
     )
 
     extra_blocks = ""
-    if show_personal_signals and isinstance(q, Mapping) and ("hint_level" in q or "awarded_credit" in q):
-        rung_lvl = int(q.get("hint_level") or 0)
-        credit_pts = float(q.get("awarded_credit") or 0.0)
-        conf_val = q.get("confidence")
-        t_sec = float(q.get("time_seconds") or 0.0)
-        rung_txt = f"Hint: Rung {rung_lvl}" if rung_lvl > 0 else "Hint: None"
-        pills += " " + render_status_pill(f"Credit: {credit_pts:.2f} pts", kind="live" if credit_pts > 0 else "slate")
-        pills += " " + render_status_pill(rung_txt, kind="warn" if rung_lvl > 0 else "valid")
-        if conf_val:
-            pills += " " + render_status_pill(f"Confidence: {str(conf_val).title()}", kind="info")
-        if t_sec > 0:
-            pills += " " + render_status_pill(f"Focus Time: {t_sec:.1f}s", kind="info")
+    if show_personal_signals and isinstance(q, Mapping):
+        err_cls = str(q.get("error_class") or "").strip().lower()
+        sig_meta = q.get("error_signal_meta") if isinstance(q.get("error_signal_meta"), Mapping) else None
+        if err_cls and err_cls != "unclassified" and sig_meta:
+            sig_tone = str(sig_meta.get("tone") or "info")
+            sig_kind = "error" if sig_tone == "rose" else ("valid" if sig_tone == "mint" else "warn")
+            pills += " " + render_status_pill(str(sig_meta.get("label") or err_cls), kind=sig_kind)
+
+        misc_verified = bool(q.get("misconception_verified"))
+        misc_lbl = str(q.get("misconception_label") or "unclassified").strip()
+        if not is_correct and not is_unanswered and misc_verified and misc_lbl and misc_lbl != "unclassified":
+            pills += " " + render_status_pill(f"Misconception: {misc_lbl}", kind="error")
+
+        if "hint_level" in q or "awarded_credit" in q:
+            rung_lvl = int(q.get("hint_level") or 0)
+            credit_pts = float(q.get("awarded_credit") or 0.0)
+            conf_val = q.get("confidence")
+            t_sec = float(q.get("time_seconds") or 0.0)
+            rung_txt = f"Hint: Rung {rung_lvl}" if rung_lvl > 0 else "Hint: None"
+            pills += " " + render_status_pill(f"Credit: {credit_pts:.2f} pts", kind="live" if credit_pts > 0 else "slate")
+            pills += " " + render_status_pill(rung_txt, kind="warn" if rung_lvl > 0 else "valid")
+            if conf_val:
+                pills += " " + render_status_pill(f"Confidence: {str(conf_val).title()}", kind="info")
+            if t_sec > 0:
+                pills += " " + render_status_pill(f"Focus Time: {t_sec:.1f}s", kind="info")
+
+        if not is_correct and not is_unanswered:
+            tempt = str(q.get("misconception_description") or "").strip()
+            corr_plain = str(q.get("misconception_correction") or "").strip()
+            if tempt or corr_plain or (misc_verified and misc_lbl != "unclassified"):
+                autopsy_parts: list[str] = []
+                if misc_verified and misc_lbl != "unclassified":
+                    autopsy_parts.append(f"<strong>Pattern ({html.escape(misc_lbl)}):</strong>")
+                if tempt:
+                    autopsy_parts.append(f"<span>Why tempting: {_format_rich_text(tempt)}</span>")
+                if corr_plain:
+                    autopsy_parts.append(f"<span>Correction: {_format_rich_text(corr_plain)}</span>")
+                extra_blocks += (
+                    '<div class="oa-signal-note" style="background:rgba(244,63,94,.08);border-color:rgba(244,63,94,.30);">'
+                    f'<strong>Personal Mistake Autopsy:</strong> {" ".join(autopsy_parts)}</div>'
+                )
 
         next_step = str(q.get("next_step_feedback") or "").strip()
         if next_step:
             extra_blocks += (
-                f'<div class="oa-signal-note"><strong>Next Step:</strong> '
+                '<div class="oa-signal-note"><strong>Suggested Next Action:</strong> '
                 f"{_format_rich_text(next_step)}</div>"
             )
 
-    if isinstance(q, Mapping) and q.get("evidence_quote"):
-        src_name = str(q.get("evidence_source") or "").strip()
-        src_loc = str(q.get("evidence_locator") or "").strip()
+    ev_quote_val = str(q.get("misconception_quote") or q.get("evidence_quote") or "").strip() if isinstance(q, Mapping) else ""
+    if ev_quote_val:
+        src_name = str((q.get("misconception_source_file") if q.get("misconception_quote") else q.get("evidence_source")) or "").strip()
+        src_loc = str((q.get("misconception_locator") if q.get("misconception_quote") else q.get("evidence_locator")) or "").strip()
         cite_hdr = " · ".join(p for p in (src_name, src_loc) if p) or "Course Notes"
         extra_blocks += (
-            f'<div class="oa-signal-note" style="background:rgba(99,102,241,.07);border-color:rgba(99,102,241,.28);">'
-            f"<strong>Evidence Passage ({html.escape(cite_hdr)}):</strong> "
-            f'&ldquo;{_format_rich_text(q["evidence_quote"])}&rdquo;</div>'
+            '<div class="oa-signal-note" style="background:rgba(99,102,241,.07);border-color:rgba(99,102,241,.28);">'
+            f"<strong>Source Passage ({html.escape(cite_hdr)}):</strong> "
+            f'&ldquo;{_format_rich_text(ev_quote_val)}&rdquo;</div>'
         )
 
     opt_rows: list[str] = []

@@ -120,6 +120,21 @@ def _sync_draft_fields_from_widgets(draft: dict[str, Any]) -> None:
         ex = st.session_state.get(f"draft_exp_{rev}_{idx}")
         if ex is not None:
             q["explanation"] = ex
+        curr_key = str(q.get("correct_option", "A")).upper()
+        manual_misc: dict[str, dict[str, str]] = dict(q.get("_manual_misc") or {})
+        for letter in ("A", "B", "C", "D"):
+            if letter == curr_key:
+                continue
+            ml = st.session_state.get(f"draft_mlbl_{rev}_{idx}_{letter}")
+            md = st.session_state.get(f"draft_mdsc_{rev}_{idx}_{letter}")
+            mc = st.session_state.get(f"draft_mcor_{rev}_{idx}_{letter}")
+            if ml is not None or md is not None or mc is not None:
+                manual_misc[letter] = {
+                    "label": str(ml or ""),
+                    "description": str(md or ""),
+                    "corrective_explanation": str(mc or ""),
+                }
+        q["_manual_misc"] = manual_misc
 
 
 def _apply_studio_preset() -> None:
@@ -435,6 +450,37 @@ def _render_question_editor_and_preview(draft: dict[str, Any]) -> None:
                         key=f"draft_exp_{rev}_{idx}",
                     )
 
+                with st.expander("Optional Distractor Misconceptions (Wrong Options)", expanded=False):
+                    st.caption(
+                        "Attach optional faculty misconception tags for wrong options (leave blank or `unclassified` when inapplicable)."
+                    )
+                    cur_corr_opt = str(q.get("correct_option", "A")).upper()
+                    saved_m_map = dict(q.get("_manual_misc") or {})
+                    for opt_l in ("A", "B", "C", "D"):
+                        if opt_l == cur_corr_opt:
+                            continue
+                        cur_mm = saved_m_map.get(opt_l, {})
+                        mm1, mm2, mm3 = st.columns([0.9, 1.1, 1.1])
+                        with mm1:
+                            st.text_input(
+                                f"Opt {opt_l} Misconception Label",
+                                value=str(cur_mm.get("label") or ""),
+                                key=f"draft_mlbl_{rev}_{idx}_{opt_l}",
+                                placeholder="unclassified",
+                            )
+                        with mm2:
+                            st.text_input(
+                                f"Opt {opt_l} Why Tempting",
+                                value=str(cur_mm.get("description") or ""),
+                                key=f"draft_mdsc_{rev}_{idx}_{opt_l}",
+                            )
+                        with mm3:
+                            st.text_input(
+                                f"Opt {opt_l} Correction",
+                                value=str(cur_mm.get("corrective_explanation") or ""),
+                                key=f"draft_mcor_{rev}_{idx}_{opt_l}",
+                            )
+
                 a1, a2, a3, a4 = st.columns(4, gap="small")
                 with a1:
                     if st.button("Duplicate", key=f"draft_dup_{rev}_{idx}", disabled=(q_count >= 10), width="stretch"):
@@ -568,12 +614,54 @@ def _render_question_editor_and_preview(draft: dict[str, Any]) -> None:
             }
 
         try:
+            from services.misconception_service import (
+                normalize_misconception_label,
+                propose_distractor_misconceptions_for_question,
+            )
+
+            intel_payload: list[dict[str, Any]] = []
+            for q_raw in questions:
+                corr_o = str(q_raw.get("correct_option", "A")).upper()
+                manual_map = dict(q_raw.get("_manual_misc") or {})
+                supplied_misc: list[dict[str, Any]] = []
+                for opt_l in ("A", "B", "C", "D"):
+                    if opt_l == corr_o:
+                        continue
+                    mm = manual_map.get(opt_l) or {}
+                    norm_l = normalize_misconception_label(mm.get("label"))
+                    if norm_l != "unclassified":
+                        desc_v = str(mm.get("description") or "").strip() or (
+                            f"Selecting option {opt_l} aligns with '{norm_l}' reasoning."
+                        )
+                        corr_v = str(mm.get("corrective_explanation") or "").strip() or str(
+                            q_raw.get("explanation") or "Review the core rule."
+                        )
+                        supplied_misc.append(
+                            {
+                                "option_key": opt_l,
+                                "misconception_label": norm_l,
+                                "description": desc_v[:300],
+                                "corrective_explanation": corr_v[:400],
+                                "verified": True,
+                                "source": "faculty",
+                            }
+                        )
+                if not supplied_misc:
+                    supplied_misc = propose_distractor_misconceptions_for_question(
+                        q_raw,
+                        subject=str(draft["subject"]),
+                        topic=str(draft["topic"]),
+                        use_live=False,
+                    )
+                intel_payload.append({"distractor_misconceptions": supplied_misc})
+
             saved_id = db.save_quiz(
                 payload,
                 meta=meta,
                 description=str(draft.get("description", "")),
                 hints_enabled=bool(draft.get("hints_enabled", True)),
                 credit_preset=str(draft.get("credit_preset") or "standard"),
+                intelligence_items=intel_payload,
             )
         except (sqlite3.Error, ValueError) as exc:
             st.markdown(
