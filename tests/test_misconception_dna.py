@@ -402,7 +402,7 @@ def test_app_ui_radar_and_student_study_report_and_autopsy() -> None:
     at_fac.run()
     assert not at_fac.exception
     assert at_fac.session_state["active_workspace"] == "Create Quiz"
-    assert at_fac.session_state["create_studio_subtab"] == "Receipts & Quality Gate"
+    assert at_fac.session_state["builder_mode"] == "Receipts & Approval"
 
     # Student Rohan Verma -> My Results sees Mistake Autopsy & My Progress sees Study Report
     at_stu = AppTest.from_file(_APP_PATH, default_timeout=25)

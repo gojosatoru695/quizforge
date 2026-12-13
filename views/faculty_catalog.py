@@ -180,16 +180,39 @@ def render_overview() -> None:
 
 
 def render_question_bank() -> None:
-    """3C. Read-only question bank over stored quiz questions with copy-to-draft."""
+    """3C. Question Bank Catalog + Self-Healing Bank Health queue."""
     st.markdown(
         render_page_header(
             title="Question Bank",
-            subtitle="Search and inspect existing assessment questions and copy items safely into new quiz drafts.",
+            subtitle="Search verified bank questions, inspect empirical item health, and review non-destructive repair proposals.",
             eyebrow="FACULTY PORTAL · QUESTION BANK",
-            pills_html=render_status_pill("READ-ONLY SOURCE QUESTIONS", kind="info"),
+            pills_html=render_status_pill("READ-ONLY CATALOG + SELF-HEALING QUEUE", kind="info"),
         ),
         unsafe_allow_html=True,
     )
+
+    if st.session_state.get("qbank_subtab") is None:
+        st.session_state["qbank_subtab"] = st.session_state.get("_prev_qbank_subtab", "Question Catalog")
+
+    subtab = st.segmented_control(
+        "Bank View",
+        options=["Question Catalog", "Bank Health & Self-Healing"],
+        key="qbank_subtab",
+        on_change=lambda: (
+            st.session_state.update(
+                {
+                    "_prev_qbank_subtab": st.session_state.get("qbank_subtab")
+                    or st.session_state.get("_prev_qbank_subtab", "Question Catalog")
+                }
+            )
+        ),
+    ) or st.session_state.get("_prev_qbank_subtab", "Question Catalog")
+
+    if subtab == "Bank Health & Self-Healing":
+        from views.bank_health import render_bank_health_panel
+
+        render_bank_health_panel()
+        return
 
     try:
         all_items = db.get_question_bank()

@@ -835,6 +835,30 @@ def _render_knowledge_galaxy() -> None:
             st.plotly_chart(hm, width="stretch", key="cb_heatmap_plotly")
             st.dataframe(vm.coverage_rows, width="stretch", hide_index=True)
 
+        st.divider()
+        st.markdown("#### Knowledge Galaxy Coverage Audit History")
+        if vm.coverage_history:
+            st.dataframe(
+                [
+                    {
+                        "time": ev.get("created_at_local") or ev.get("created_at"),
+                        "action": ev["action"],
+                        "subject": ev["subject"],
+                        "concept": ev["concept"],
+                        "question_id": f"Q#{ev['question_id']}",
+                        "source_material": ev.get("source_filename") or "N/A",
+                        "actor": ev["actor"],
+                    }
+                    for ev in vm.coverage_history
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.caption(
+                "Coverage history logs appear here as newly grounded questions or Self-Healing revisions receive explicit Faculty approval."
+            )
+
     with tab_dup:
         st.markdown("#### Suspected Near-Duplicate Clusters")
         if not vm.duplicate_clusters:

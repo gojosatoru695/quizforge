@@ -68,6 +68,7 @@ class GalaxyViewModel(BaseModel):
     untested_zones: list[dict[str, Any]] = Field(default_factory=list)
     coverage_rows: list[dict[str, Any]] = Field(default_factory=list)
     duplicate_clusters: list[dict[str, Any]] = Field(default_factory=list)
+    coverage_history: list[dict[str, Any]] = Field(default_factory=list)
     health_summary: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -315,10 +316,14 @@ def build_knowledge_galaxy(
         matching_qs = [
             q
             for q in questions
-            if norm_c in str(q.get("concept") or "").lower()
-            or norm_c in str(q["topic"]).lower()
-            or any(int(ev["chunk_id"]) in {int(c["chunk_id"]) for c in c_list} for ev in ev_by_qid.get(int(q["question_id"]), []))
-            or stem_similarity(concept_lbl, str(q["topic"])) >= 0.45
+            if (
+                norm_c in str(q.get("concept") or "").lower()
+                or norm_c in str(q["topic"]).lower()
+                or any(int(ev["chunk_id"]) in {int(c["chunk_id"]) for c in c_list} for ev in ev_by_qid.get(int(q["question_id"]), []))
+                or stem_similarity(concept_lbl, str(q["topic"])) >= 0.45
+            )
+            and not bool(q.get("is_retired"))
+            and str(q.get("review_status") or "") == "approved"
         ]
         is_untested = len(matching_qs) == 0
         subjs = sorted({str(c["subject"]) for c in c_list})
@@ -502,6 +507,12 @@ def build_knowledge_galaxy(
         "space_inventory": inventory,
     }
 
+    cov_history = db.get_galaxy_coverage_history(
+        subject=None if subject_filter == "All subjects" else subject_filter,
+        limit=40,
+        db_path=db_path,
+    )
+
     return GalaxyViewModel(
         nodes=nodes,
         edges=edges,
@@ -511,6 +522,7 @@ def build_knowledge_galaxy(
         untested_zones=untested_zones,
         coverage_rows=coverage_rows,
         duplicate_clusters=dup_clusters,
+        coverage_history=cov_history,
         health_summary=health,
     )
 

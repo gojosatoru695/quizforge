@@ -29,6 +29,7 @@ from services.hint_service import (
     pause_timer,
     snapshot_elapsed_times,
 )
+from services.adaptive_service import update_concept_mastery_estimate
 from services.misconception_service import explain_mistake_with_rag
 from styles import (
     render_alert,
@@ -396,6 +397,42 @@ def submit_attempt_once(
     st.session_state["arena_submitted_attempt_id"] = attempt_id
     st.session_state["arena_confirm_unanswered"] = False
     clear_student_quiz_answers(student_name, quiz_id)
+
+    # Non-blocking update to Feature 5 Concept Mastery & Daily 5 schedule for weak responses
+    try:
+        saved_details = db.get_attempt_details(attempt_id)
+        if saved_details:
+            subj = str(saved_details["subject"])
+            preset = str(saved_details.get("credit_preset") or "standard")
+            for pq in saved_details.get("per_question") or []:
+                if pq.get("is_unanswered"):
+                    continue
+                q_id = int(pq["question_id"])
+                concept_lbl = str(pq.get("concept") or saved_details.get("topic") or subj)
+                is_c = bool(pq.get("is_correct"))
+                upd = update_concept_mastery_estimate(
+                    student_name=student_name,
+                    subject=subj,
+                    concept=concept_lbl,
+                    is_correct=is_c,
+                    confidence=pq.get("confidence"),
+                    hint_level=int(pq.get("hint_level") or 0),
+                    time_seconds=pq.get("time_seconds"),
+                    item_challenge=0.55 if saved_details.get("difficulty") == "Medium" else 0.35,
+                    credit_preset=preset,
+                )
+                if not is_c or float(upd["theta_after"]) < 0.55:
+                    db.schedule_review_item(
+                        student_name=student_name,
+                        question_id=q_id,
+                        subject=subj,
+                        concept=concept_lbl,
+                        due_offset_days=0.0 if not is_c else 1.0,
+                        interval_days=1.0,
+                        status="due" if not is_c else "pending",
+                    )
+    except Exception:
+        pass
     return attempt_id
 
 

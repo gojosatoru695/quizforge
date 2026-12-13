@@ -137,6 +137,13 @@ def _drop_all_tables(db_path: str | Path | None = None) -> None:
             DROP TRIGGER IF EXISTS source_chunks_ad;
             DROP TRIGGER IF EXISTS source_chunks_ai;
             DROP TABLE IF EXISTS source_chunks_fts;
+            DROP TABLE IF EXISTS galaxy_coverage_events;
+            DROP TABLE IF EXISTS question_repair_proposals;
+            DROP TABLE IF EXISTS question_item_stats;
+            DROP TABLE IF EXISTS adaptive_session_items;
+            DROP TABLE IF EXISTS adaptive_sessions;
+            DROP TABLE IF EXISTS student_review_schedule;
+            DROP TABLE IF EXISTS student_concept_mastery;
             DROP TABLE IF EXISTS attempt_origin;
             DROP TABLE IF EXISTS question_misconceptions;
             DROP TABLE IF EXISTS attempt_question_diagnostics;

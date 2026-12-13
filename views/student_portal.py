@@ -12,7 +12,9 @@ import streamlit as st
 
 import db
 import scoring
+from services.adaptive_service import find_unseen_retake_alternatives
 from services.misconception_service import build_student_study_report_markdown
+from views import adaptive_arena
 from styles import (
     render_alert,
     render_kpi_card,
@@ -46,6 +48,8 @@ def _slugify(value: str) -> str:
 STUDENT_NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("Home", "s_nav_home"),
     ("Discover Quizzes", "s_nav_discover"),
+    ("Adaptive Practice", "s_nav_adaptive"),
+    ("Daily 5", "s_nav_daily5"),
     ("My Assessments", "s_nav_assessments"),
     ("My Results", "s_nav_results"),
     ("Attempt History", "s_nav_history"),
@@ -262,7 +266,7 @@ def _render_home(student_name: str) -> None:
         unsafe_allow_html=True,
     )
 
-    c1, c2 = st.columns(2, gap="medium")
+    c1, c2, c3, c4 = st.columns(4, gap="medium")
     with c1:
         st.button(
             "Discover Quizzes",
@@ -273,6 +277,23 @@ def _render_home(student_name: str) -> None:
             args=("Discover Quizzes",),
         )
     with c2:
+        st.button(
+            "Adaptive Practice",
+            key="student_home_adaptive_btn",
+            width="stretch",
+            on_click=_nav_student,
+            args=("Adaptive Practice",),
+        )
+    with c3:
+        due_cnt = len(db.get_due_daily5_items(student_name, limit=5))
+        st.button(
+            f"Daily 5 ({due_cnt} due)" if due_cnt else "Daily 5 Review",
+            key="student_home_daily5_btn",
+            width="stretch",
+            on_click=_nav_student,
+            args=("Daily 5",),
+        )
+    with c4:
         st.button(
             "Join Quiz by Code",
             key="student_home_join_btn",
@@ -556,6 +577,37 @@ def _render_my_assessments(student_name: str) -> None:
                 )
                 if in_prog > 0:
                     st.caption(f"Saved in-session progress: {in_prog} / {quiz_data['question_count']} answered.")
+
+                # Smart Retake Notice: prefer unseen approved variants if this quiz was already attempted
+                already_taken = any(
+                    int(a["quiz_id"]) == int(active_qid)
+                    for a in db.get_student_attempts(student_name)
+                )
+                if already_taken:
+                    alt_info = find_unseen_retake_alternatives(student_name, int(active_qid))
+                    st.markdown(
+                        render_alert(
+                            "info",
+                            "Retake Options",
+                            str(alt_info["message"]),
+                        ),
+                        unsafe_allow_html=True,
+                    )
+                    if alt_info["has_alternatives"]:
+                        st.button(
+                            f"Practice Fresh Unseen {quiz_data['subject']} Variants (Adaptive) →",
+                            key=f"instr_fresh_alt_{active_qid}",
+                            width="stretch",
+                            on_click=lambda s=str(quiz_data["subject"]), t=str(quiz_data["topic"]): (
+                                st.session_state.update(
+                                    {
+                                        "adaptive_preselect_subject": s,
+                                        "adaptive_preselect_concepts": [t],
+                                    }
+                                ),
+                                _nav_student("Adaptive Practice"),
+                            ),
+                        )
 
                 b_start, b_back = st.columns([1.4, 0.9], gap="medium")
                 with b_start:
@@ -1131,6 +1183,15 @@ def render() -> None:
     routes = {
         "Home": lambda: _render_home(current_student),
         "Discover Quizzes": lambda: _render_discover(current_student),
+        "Adaptive Practice": lambda: adaptive_arena.render_adaptive_practice(
+            current_student,
+            on_open_daily5=lambda: _nav_student("Daily 5"),
+            on_open_discover=lambda: _nav_student("Discover Quizzes"),
+        ),
+        "Daily 5": lambda: adaptive_arena.render_daily5(
+            current_student,
+            on_open_adaptive=lambda: _nav_student("Adaptive Practice"),
+        ),
         "My Assessments": lambda: _render_my_assessments(current_student),
         "My Results": lambda: _render_my_results(current_student),
         "Attempt History": lambda: _render_attempt_history(current_student),

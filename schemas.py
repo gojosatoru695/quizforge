@@ -818,3 +818,81 @@ class MistakeAutopsyExplanation(BaseModel):
         return self
 
 
+# ---------------------------------------------------------------------------
+# Feature 5 — Adaptive Compass & Self-Healing Bank Contracts
+# ---------------------------------------------------------------------------
+
+MasteryBand = Literal["Building Baseline", "Needs Practice", "Developing", "Proficient", "Strong"]
+HealthFlag = Literal[
+    "healthy",
+    "needs_more_data",
+    "possible_duplicate",
+    "dead_distractor",
+    "possible_key_issue",
+    "difficulty_mismatch",
+    "weak_evidence",
+    "low_audit_score",
+]
+
+
+class AdaptiveSessionRequest(BaseModel):
+    """Validated student configuration for starting an explicit Adaptive Practice session."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    student_name: str = Field(min_length=2, max_length=60)
+    subject: str = Field(min_length=2, max_length=60)
+    concepts: list[str] = Field(default_factory=list)
+    target_length: int = Field(default=5, ge=3, le=20)
+    hints_enabled: bool = True
+
+    @field_validator("student_name", "subject", mode="before")
+    @classmethod
+    def _clean_req_str(cls, value: object) -> str:
+        return _collapse_whitespace(str(value or ""))
+
+    @field_validator("concepts", mode="before")
+    @classmethod
+    def _clean_concepts(cls, value: object) -> list[str]:
+        if not value or not isinstance(value, (list, tuple)):
+            return []
+        seen: list[str] = []
+        for item in value:
+            cleaned = _collapse_whitespace(str(item or ""))
+            if cleaned and cleaned not in seen:
+                seen.append(cleaned)
+        return seen
+
+
+class RepairProposalSubmission(BaseModel):
+    """Validated MCQ fields proposed during Self-Healing Bank remediation."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    source_question_id: int = Field(ge=1)
+    question_text: str
+    option_a: str
+    option_b: str
+    option_c: str
+    option_d: str
+    correct_option: OptionLetter
+    explanation: str
+    evidence_chunk_id: int | None = Field(default=None, ge=1)
+    evidence_quote: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def _validate_inner_mcq(self) -> "RepairProposalSubmission":
+        MCQItem.model_validate(
+            {
+                "question_text": self.question_text,
+                "option_a": self.option_a,
+                "option_b": self.option_b,
+                "option_c": self.option_c,
+                "option_d": self.option_d,
+                "correct_option": self.correct_option,
+                "explanation": self.explanation,
+            }
+        )
+        return self
+
+

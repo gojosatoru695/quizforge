@@ -32,6 +32,24 @@ _DEFAULT_MAX_UPLOAD_MB = 15
 _DEFAULT_AUDIT_PASS_THRESHOLD = 75.0
 _DEFAULT_AUDIT_REVISE_THRESHOLD = 50.0
 _DEFAULT_MIN_RADAR_SAMPLE = 5
+_DEFAULT_ITEM_HEALTH_MIN_SAMPLE = 5
+_DEFAULT_ITEM_DISC_MIN_SAMPLE = 6
+
+_DEFAULT_ADAPTIVE_PARAMS: dict[str, float] = {
+    "initial_theta": 0.50,
+    "min_theta": 0.05,
+    "max_theta": 0.95,
+    "k_correct_direct": 0.14,
+    "k_lucky_guess": 0.05,
+    "k_confident_wrong": 0.14,
+    "k_uncertain_wrong": 0.07,
+    "hint_decay_per_rung": 0.25,
+    "time_bonus_max": 0.015,
+    "max_step_delta": 0.16,
+    "target_success_p": 0.70,
+    "stability_min_items": 4.0,
+    "stability_band_delta": 0.04,
+}
 
 _PLACEHOLDER_KEYS = frozenset(
     {
@@ -478,3 +496,49 @@ def get_radar_min_sample() -> int:
         except ValueError:
             return _DEFAULT_MIN_RADAR_SAMPLE
     return _DEFAULT_MIN_RADAR_SAMPLE
+
+
+def get_adaptive_params() -> dict[str, float]:
+    """Return bounded, configurable Elo/Rasch-inspired practice heuristic parameters."""
+    params = dict(_DEFAULT_ADAPTIVE_PARAMS)
+    env_overrides = {
+        "ADAPTIVE_K_CORRECT": "k_correct_direct",
+        "ADAPTIVE_K_GUESS": "k_lucky_guess",
+        "ADAPTIVE_K_WRONG_CONFIDENT": "k_confident_wrong",
+        "ADAPTIVE_K_WRONG_UNCERTAIN": "k_uncertain_wrong",
+        "ADAPTIVE_MAX_DELTA": "max_step_delta",
+        "ADAPTIVE_TARGET_SUCCESS": "target_success_p",
+    }
+    for env_key, param_key in env_overrides.items():
+        raw = os.getenv(env_key, "").strip()
+        if not raw:
+            continue
+        try:
+            val = float(raw)
+            if 0.01 <= val <= 0.90:
+                params[param_key] = val
+        except ValueError:
+            continue
+    return params
+
+
+def get_item_health_min_sample() -> int:
+    """Minimum item attempt count before empirical difficulty / dead-distractor flags activate."""
+    raw = os.getenv("ITEM_HEALTH_MIN_SAMPLE", "").strip()
+    if raw:
+        try:
+            return max(3, min(50, int(raw)))
+        except ValueError:
+            return _DEFAULT_ITEM_HEALTH_MIN_SAMPLE
+    return _DEFAULT_ITEM_HEALTH_MIN_SAMPLE
+
+
+def get_item_disc_min_sample() -> int:
+    """Minimum item attempt count before discrimination / mis-key review flags activate."""
+    raw = os.getenv("ITEM_DISC_MIN_SAMPLE", "").strip()
+    if raw:
+        try:
+            return max(4, min(50, int(raw)))
+        except ValueError:
+            return _DEFAULT_ITEM_DISC_MIN_SAMPLE
+    return _DEFAULT_ITEM_DISC_MIN_SAMPLE

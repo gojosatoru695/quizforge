@@ -95,21 +95,25 @@ ai-quiz-generator/
 │   ├── question_auditor.py       # 10-dimension weighted quality auditor (AI_AUDITED / RULE-BASED + blockers)
 │   ├── grounded_generator.py     # Shared grounded generator, untrusted evidence prompts & 1-rewrite loop
 │   ├── hint_service.py           # 3-rung grounded Hint Ladder, masking, anti-leak checks & Focus timer
-│   └── misconception_service.py  # Distractor verification, Explain-my-mistake RAG, Reteach & reports
+│   ├── misconception_service.py  # Distractor verification, Explain-my-mistake RAG, Reteach & reports
+│   ├── adaptive_service.py       # Elo/Rasch-inspired practice heuristic, selector, Mastery Path & Daily 5
+│   └── item_health_service.py    # Empirical difficulty/discrimination, cautious mis-key flags & repair proposals
 ├── views/
 │   ├── role_gate.py              # Welcome & Faculty/Student Portal selection gate
 │   ├── faculty_portal.py         # Faculty 9-section sidebar, Dr. Ananya Rao profile & LLM controls
 │   ├── faculty_builder.py        # AI Generator, Course-Grounded (Receipts) & Manual Builder
 │   ├── receipts.py               # Receipts & Approval queue (quote highlight, audit rubric, misconception edit)
-│   ├── course_brain.py           # Course Materials, Question Bank Import, Knowledge Galaxy & Retrieval Inspector
-│   ├── faculty_catalog.py        # Faculty Overview, Question Bank, My Quizzes & Assignments
-│   ├── student_portal.py         # Student 6-section sidebar, learner switcher, Home/Discover/Progress Study Report
+│   ├── course_brain.py           # Course Materials, Question Bank Import, Knowledge Galaxy & Coverage History
+│   ├── faculty_catalog.py        # Faculty Overview, Question Bank (+ Bank Health), My Quizzes & Assignments
+│   ├── bank_health.py            # Self-Healing Bank comparison drawer & immutable revision approvals
+│   ├── student_portal.py         # Student 8-section sidebar, Home/Discover/Adaptive/Daily 5/Progress Study Report
+│   ├── adaptive_arena.py         # Student Adaptive Practice stepper (Compass HUD) & Daily 5 spaced review
 │   ├── arena.py                  # Student- & quiz-isolated quiz runner, Mistake Autopsy & Explain my mistake RAG
 │   ├── history.py                # Faculty Results & Analytics (filters, breakdowns, hotspots, exports)
 │   ├── radar.py                  # Faculty Misconception Radar, Create Reteach Quiz & Insight Report (.md)
 │   ├── lab.py                    # Faculty-only Database & Pydantic Validation Lab
 │   └── studio.py                 # Legacy compatibility alias delegating to faculty_builder.render
-├── tests/                        # 16 pytest modules covering unit, DB, ingestion, retrieval, Hints & DNA
+├── tests/                        # 17 pytest modules covering unit, DB, ingestion, retrieval, Hints, DNA & Adaptive
 ├── docs/                         # INNOVATION_ARCHITECTURE.md, REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
 ├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
 ├── prompt_log/                   # Verbatim saved prompts (01–06, 08–13)
@@ -169,7 +173,7 @@ Open `http://localhost:8501` in your browser, start at **Welcome to QuizForge AI
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-Current verified run: **146 passed** across `16` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
+Current verified run: **152 passed** across `17` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
 
 ---
 

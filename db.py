@@ -44,6 +44,13 @@ COURSE_BRAIN_TABLES: tuple[str, ...] = (
     "attempt_question_diagnostics",
     "question_misconceptions",
     "attempt_origin",
+    "student_concept_mastery",
+    "student_review_schedule",
+    "adaptive_sessions",
+    "adaptive_session_items",
+    "question_item_stats",
+    "question_repair_proposals",
+    "galaxy_coverage_events",
 )
 _ALL_ALLOWED_TABLE_SET = frozenset(ALLOWED_TABLES + COURSE_BRAIN_TABLES)
 
@@ -168,6 +175,7 @@ CREATE TABLE IF NOT EXISTS question_intelligence (
     audit_mode TEXT NULL CHECK(audit_mode IS NULL OR audit_mode IN ('AI_AUDITED','RULE-BASED')),
     question_style TEXT NOT NULL DEFAULT 'Conceptual',
     supersedes_question_id INTEGER NULL REFERENCES questions(question_id) ON DELETE SET NULL,
+    is_retired INTEGER NOT NULL DEFAULT 0 CHECK(is_retired IN (0,1)),
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -270,6 +278,123 @@ CREATE TABLE IF NOT EXISTS attempt_origin (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS student_concept_mastery (
+    student_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    ability_estimate REAL NOT NULL DEFAULT 0.50 CHECK(ability_estimate >= 0.05 AND ability_estimate <= 0.95),
+    mastery_band TEXT NOT NULL DEFAULT 'Building Baseline'
+        CHECK(mastery_band IN ('Building Baseline','Needs Practice','Developing','Proficient','Strong')),
+    raw_correct_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_correct_count >= 0),
+    raw_attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_attempt_count >= 0),
+    hint_adjusted_credit_sum REAL NOT NULL DEFAULT 0.0 CHECK(hint_adjusted_credit_sum >= 0.0),
+    last_delta REAL NOT NULL DEFAULT 0.0,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (student_name, subject, concept)
+);
+
+CREATE TABLE IF NOT EXISTS student_review_schedule (
+    schedule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT NOT NULL,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    next_due_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    interval_days REAL NOT NULL DEFAULT 1.0 CHECK(interval_days >= 0.5),
+    repetition_count INTEGER NOT NULL DEFAULT 0 CHECK(repetition_count >= 0),
+    last_reviewed_at TIMESTAMP NULL,
+    status TEXT NOT NULL DEFAULT 'due' CHECK(status IN ('pending','due','completed','snoozed')),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(student_name, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS adaptive_sessions (
+    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    concepts_json TEXT NOT NULL DEFAULT '[]',
+    target_length INTEGER NOT NULL CHECK(target_length >= 1),
+    hints_enabled INTEGER NOT NULL DEFAULT 1 CHECK(hints_enabled IN (0,1)),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','completed','ended_early')),
+    answered_count INTEGER NOT NULL DEFAULT 0 CHECK(answered_count >= 0),
+    raw_correct_count INTEGER NOT NULL DEFAULT 0 CHECK(raw_correct_count >= 0),
+    hint_adjusted_sum REAL NOT NULL DEFAULT 0.0 CHECK(hint_adjusted_sum >= 0.0),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP NULL
+);
+
+CREATE TABLE IF NOT EXISTS adaptive_session_items (
+    item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES adaptive_sessions(session_id) ON DELETE CASCADE,
+    step_number INTEGER NOT NULL CHECK(step_number >= 1),
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    concept TEXT NOT NULL,
+    selection_reason TEXT NOT NULL,
+    selected_option TEXT NULL CHECK(selected_option IN ('A','B','C','D')),
+    is_correct INTEGER NULL CHECK(is_correct IN (0,1)),
+    confidence TEXT NULL CHECK(confidence IN ('guess','sure','certain')),
+    hint_level INTEGER NOT NULL DEFAULT 0 CHECK(hint_level BETWEEN 0 AND 3),
+    awarded_credit REAL NOT NULL DEFAULT 0.0 CHECK(awarded_credit >= 0.0 AND awarded_credit <= 1.0),
+    time_seconds REAL NOT NULL DEFAULT 0.0 CHECK(time_seconds >= 0.0),
+    theta_before REAL NOT NULL,
+    theta_after REAL NOT NULL,
+    answered_at TIMESTAMP NULL,
+    UNIQUE(session_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS question_item_stats (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(question_id) ON DELETE CASCADE,
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+    correct_count INTEGER NOT NULL DEFAULT 0 CHECK(correct_count >= 0),
+    empirical_difficulty REAL NULL,
+    distractor_counts_json TEXT NOT NULL DEFAULT '{"A":0,"B":0,"C":0,"D":0,"NULL":0}',
+    dead_distractors_json TEXT NOT NULL DEFAULT '[]',
+    discrimination_estimate REAL NULL,
+    suspected_miskey INTEGER NOT NULL DEFAULT 0 CHECK(suspected_miskey IN (0,1)),
+    difficulty_mismatch INTEGER NOT NULL DEFAULT 0 CHECK(difficulty_mismatch IN (0,1)),
+    health_flags_json TEXT NOT NULL DEFAULT '[]',
+    faculty_resolution TEXT NOT NULL DEFAULT 'open'
+        CHECK(faculty_resolution IN ('open','snoozed','false_positive','revision_pending','resolved')),
+    resolution_note TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS question_repair_proposals (
+    proposal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    candidate_question_id INTEGER NULL REFERENCES questions(question_id) ON DELETE SET NULL,
+    proposed_question_text TEXT NOT NULL,
+    proposed_option_a TEXT NOT NULL,
+    proposed_option_b TEXT NOT NULL,
+    proposed_option_c TEXT NOT NULL,
+    proposed_option_d TEXT NOT NULL,
+    proposed_correct_option TEXT NOT NULL CHECK(proposed_correct_option IN ('A','B','C','D')),
+    proposed_explanation TEXT NOT NULL,
+    evidence_chunk_id INTEGER NULL REFERENCES source_chunks(chunk_id) ON DELETE SET NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    audit_score REAL NULL,
+    audit_verdict TEXT NULL,
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    trigger_flags_json TEXT NOT NULL DEFAULT '[]',
+    repair_mode TEXT NOT NULL DEFAULT 'RULE-BASED',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending','approved','rejected','snoozed','false_positive')),
+    reviewer_note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reviewed_at TIMESTAMP NULL
+);
+
+CREATE TABLE IF NOT EXISTS galaxy_coverage_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    concept TEXT NOT NULL,
+    source_document_id INTEGER NULL REFERENCES source_documents(document_id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'faculty',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_source_docs_status ON source_documents(ingestion_status);
 CREATE INDEX IF NOT EXISTS idx_source_docs_subject ON source_documents(subject);
 CREATE INDEX IF NOT EXISTS idx_source_chunks_doc_id ON source_chunks(document_id);
@@ -287,6 +412,13 @@ CREATE INDEX IF NOT EXISTS idx_aqd_error_class ON attempt_question_diagnostics(e
 CREATE INDEX IF NOT EXISTS idx_qm_question_id ON question_misconceptions(question_id);
 CREATE INDEX IF NOT EXISTS idx_qm_label ON question_misconceptions(misconception_label);
 CREATE INDEX IF NOT EXISTS idx_ao_origin ON attempt_origin(origin);
+CREATE INDEX IF NOT EXISTS idx_scm_student ON student_concept_mastery(student_name, subject);
+CREATE INDEX IF NOT EXISTS idx_srs_student_due ON student_review_schedule(student_name, next_due_at, status);
+CREATE INDEX IF NOT EXISTS idx_as_student ON adaptive_sessions(student_name, status);
+CREATE INDEX IF NOT EXISTS idx_asi_session ON adaptive_session_items(session_id, step_number);
+CREATE INDEX IF NOT EXISTS idx_qis_miskey ON question_item_stats(suspected_miskey);
+CREATE INDEX IF NOT EXISTS idx_qrp_status ON question_repair_proposals(status, source_question_id);
+CREATE INDEX IF NOT EXISTS idx_gce_subject ON galaxy_coverage_events(subject, concept);
 """
 
 _FTS5_SCHEMA_SQL = """
@@ -422,6 +554,7 @@ def _migrate_receipts_schema(conn: sqlite3.Connection) -> None:
         "source_locator",
         "source_locator TEXT NOT NULL DEFAULT ''",
     )
+    _ensure_column(conn, "question_intelligence", "is_retired", "is_retired INTEGER NOT NULL DEFAULT 0")
     _ensure_column(conn, "attempt_question_diagnostics", "error_class", "error_class TEXT NULL")
     _ensure_column(conn, "attempt_question_diagnostics", "misconception_id", "misconception_id INTEGER NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_qi_evidence_status ON question_intelligence(evidence_status)")
@@ -1184,6 +1317,7 @@ def get_question_bank(
                 ", qi.audit_mode AS audit_mode"
                 ", COALESCE(qi.question_style, 'Conceptual') AS question_style"
                 ", qi.supersedes_question_id AS supersedes_question_id"
+                ", COALESCE(qi.is_retired, 0) AS is_retired"
             )
             if review_status.strip() and review_status != "All":
                 clauses.append("COALESCE(qi.review_status, 'approved') = ?")
@@ -1200,6 +1334,7 @@ def get_question_bank(
                 ", 0 AS repair_count, '[]' AS style_example_ids_json"
                 ", 'evidence_missing' AS evidence_status, NULL AS audit_verdict"
                 ", NULL AS audit_mode, 'Conceptual' AS question_style, NULL AS supersedes_question_id"
+                ", 0 AS is_retired"
             )
 
         if has_qe:
@@ -2955,6 +3090,34 @@ def approve_question(
                 json.dumps({"evidence_status": new_ev_status, "has_verified_quote": has_exact_verified}),
             ),
         )
+        if _table_exists(conn, "galaxy_coverage_events"):
+            doc_row = conn.execute(
+                """
+                SELECT sc.document_id, COALESCE(qi.concept, q.topic) AS concept, q.subject
+                FROM questions AS qs
+                INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+                LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+                LEFT JOIN question_evidence AS qe ON qe.question_id = qs.question_id
+                LEFT JOIN source_chunks AS sc ON sc.chunk_id = qe.chunk_id
+                WHERE qs.question_id = ?
+                LIMIT 1
+                """,
+                (int(question_id),),
+            ).fetchone()
+            if doc_row is not None:
+                conn.execute(
+                    """
+                    INSERT INTO galaxy_coverage_events (question_id, subject, concept, source_document_id, action, actor)
+                    VALUES (?, ?, ?, ?, 'approved_coverage', ?)
+                    """,
+                    (
+                        int(question_id),
+                        str(doc_row["subject"]),
+                        str(doc_row["concept"]),
+                        doc_row["document_id"],
+                        str(actor or "faculty"),
+                    ),
+                )
         return {
             "question_id": int(question_id),
             "quiz_id": int(row["quiz_id"]),
@@ -3472,6 +3635,22 @@ def edit_question_versioned(
                 json.dumps({"superseded_by_question_id": new_qid}),
             ),
         )
+        if approve_after and _table_exists(conn, "galaxy_coverage_events"):
+            doc_id_ev = None
+            if chosen_chunk_id is not None:
+                d_row = conn.execute(
+                    "SELECT document_id FROM source_chunks WHERE chunk_id = ?",
+                    (int(chosen_chunk_id),),
+                ).fetchone()
+                if d_row is not None:
+                    doc_id_ev = int(d_row["document_id"])
+            conn.execute(
+                """
+                INSERT INTO galaxy_coverage_events (question_id, subject, concept, source_document_id, action, actor)
+                VALUES (?, ?, ?, ?, 'approved_revision', ?)
+                """,
+                (new_qid, str(orig["subject"]), final_concept, doc_id_ev, str(actor)),
+            )
         return {
             "action": "cloned",
             "question_id": new_qid,
@@ -4743,6 +4922,742 @@ def get_faculty_insight_snapshot(
         "hardest_concepts": [dict(r) for r in concept_perf],
         "items_needing_review": [dict(r) for r in pending_items],
     }
+
+
+# ---------------------------------------------------------------------------
+# Feature 5 — Adaptive Compass, Daily 5 Schedule & Self-Healing Bank CRUD
+# ---------------------------------------------------------------------------
+
+
+def get_student_mastery_map(
+    student_name: str,
+    *,
+    subject: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Return `{(subject, concept): row_dict}` strictly scoped to one student."""
+    init_course_brain_db(db_path)
+    cleaned = " ".join(student_name.strip().split())
+    if not cleaned:
+        return {}
+    clauses = ["LOWER(student_name) = LOWER(?)"]
+    params: list[Any] = [cleaned]
+    if subject and subject != "All subjects":
+        clauses.append("subject = ?")
+        params.append(subject)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM student_concept_mastery
+            WHERE {' AND '.join(clauses)}
+            ORDER BY ability_estimate ASC, updated_at DESC
+            """,
+            tuple(params),
+        ).fetchall()
+    return {(str(r["subject"]), str(r["concept"])): dict(r) for r in rows}
+
+
+def get_student_mastery_list(
+    student_name: str,
+    *,
+    subject: str | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return sorted concept mastery records strictly for one student."""
+    return list(get_student_mastery_map(student_name, subject=subject, db_path=db_path).values())
+
+
+def upsert_student_concept_mastery(
+    *,
+    student_name: str,
+    subject: str,
+    concept: str,
+    ability_estimate: float,
+    mastery_band: str,
+    raw_correct_delta: int,
+    raw_attempt_delta: int,
+    hint_credit_delta: float,
+    last_delta: float,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Atomically upsert bounded concept mastery estimate, keeping raw & hint-adjusted totals separate."""
+    init_course_brain_db(db_path)
+    cleaned_stud = " ".join(student_name.strip().split())
+    cleaned_subj = " ".join(subject.strip().split())
+    cleaned_con = " ".join(concept.strip().split()) or cleaned_subj
+    clamped_theta = max(0.05, min(0.95, float(ability_estimate)))
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO student_concept_mastery (
+                student_name, subject, concept, ability_estimate, mastery_band,
+                raw_correct_count, raw_attempt_count, hint_adjusted_credit_sum,
+                last_delta, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(student_name, subject, concept) DO UPDATE SET
+                ability_estimate = excluded.ability_estimate,
+                mastery_band = excluded.mastery_band,
+                raw_correct_count = student_concept_mastery.raw_correct_count + excluded.raw_correct_count,
+                raw_attempt_count = student_concept_mastery.raw_attempt_count + excluded.raw_attempt_count,
+                hint_adjusted_credit_sum = ROUND(student_concept_mastery.hint_adjusted_credit_sum + excluded.hint_adjusted_credit_sum, 4),
+                last_delta = excluded.last_delta,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                cleaned_stud,
+                cleaned_subj,
+                cleaned_con,
+                round(clamped_theta, 4),
+                mastery_band,
+                max(0, int(raw_correct_delta)),
+                max(0, int(raw_attempt_delta)),
+                round(max(0.0, float(hint_credit_delta)), 4),
+                round(float(last_delta), 4),
+            ),
+        )
+        row = conn.execute(
+            """
+            SELECT * FROM student_concept_mastery
+            WHERE student_name = ? AND subject = ? AND concept = ?
+            """,
+            (cleaned_stud, cleaned_subj, cleaned_con),
+        ).fetchone()
+    return dict(row) if row else {}
+
+
+def schedule_review_item(
+    *,
+    student_name: str,
+    question_id: int,
+    subject: str,
+    concept: str,
+    due_offset_days: float = 0.0,
+    interval_days: float = 1.0,
+    status: str = "due",
+    db_path: str | Path | None = None,
+) -> int:
+    """Insert or refresh a spaced-review schedule entry for one student and question."""
+    init_course_brain_db(db_path)
+    cleaned_stud = " ".join(student_name.strip().split())
+    safe_status = status if status in ("pending", "due", "completed", "snoozed") else "due"
+    safe_int = max(0.5, float(interval_days))
+    offset_expr = f"{float(due_offset_days):+.2f} days"
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO student_review_schedule (
+                student_name, question_id, subject, concept, next_due_at,
+                interval_days, repetition_count, status
+            )
+            VALUES (?, ?, ?, ?, datetime('now', ?), ?, 0, ?)
+            ON CONFLICT(student_name, question_id) DO UPDATE SET
+                subject = excluded.subject,
+                concept = excluded.concept,
+                next_due_at = excluded.next_due_at,
+                interval_days = excluded.interval_days,
+                status = excluded.status
+            """,
+            (
+                cleaned_stud,
+                int(question_id),
+                subject.strip(),
+                concept.strip() or subject.strip(),
+                offset_expr,
+                safe_int,
+                safe_status,
+            ),
+        )
+        row = conn.execute(
+            "SELECT schedule_id FROM student_review_schedule WHERE student_name = ? AND question_id = ?",
+            (cleaned_stud, int(question_id)),
+        ).fetchone()
+    return int(row["schedule_id"]) if row else 0
+
+
+def get_due_daily5_items(
+    student_name: str,
+    *,
+    limit: int = 5,
+    include_upcoming: bool = False,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return genuinely due scheduled review items (max 5) strictly for one student."""
+    init_course_brain_db(db_path)
+    cleaned = " ".join(student_name.strip().split())
+    if not cleaned:
+        return []
+    bounded = max(1, min(int(limit), 10))
+    due_clause = (
+        "srs.status IN ('due', 'pending')"
+        if include_upcoming
+        else "srs.status IN ('due', 'pending') AND datetime(srs.next_due_at) <= datetime('now')"
+    )
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT srs.*, qs.question_text, qs.option_a, qs.option_b, qs.option_c, qs.option_d,
+                   qs.correct_option, qs.explanation, q.quiz_id, q.topic, q.difficulty,
+                   COALESCE(qw.status, 'published') AS workflow_status,
+                   COALESCE(qi.review_status, 'approved') AS review_status,
+                   COALESCE(qi.is_retired, 0) AS is_retired
+            FROM student_review_schedule AS srs
+            INNER JOIN questions AS qs ON qs.question_id = srs.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            WHERE LOWER(srs.student_name) = LOWER(?)
+              AND {due_clause}
+              AND COALESCE(qi.review_status, 'approved') = 'approved'
+              AND COALESCE(qw.status, 'published') IN ('published', 'bank')
+              AND COALESCE(qi.is_retired, 0) = 0
+            ORDER BY datetime(srs.next_due_at) ASC, srs.schedule_id ASC
+            LIMIT ?
+            """,
+            (cleaned, bounded),
+        ).fetchall()
+    return [{**dict(r), "next_due_at_local": to_local(r["next_due_at"])} for r in rows]
+
+
+def update_review_schedule_after_answer(
+    *,
+    schedule_id: int,
+    new_interval_days: float,
+    new_rep_count: int,
+    new_status: str,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Update spaced interval and next due date cleanly after a Daily 5 review response."""
+    init_course_brain_db(db_path)
+    safe_int = max(0.5, min(60.0, float(new_interval_days)))
+    safe_status = new_status if new_status in ("pending", "due", "completed", "snoozed") else "pending"
+    offset_expr = f"+{safe_int:.2f} days"
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE student_review_schedule
+            SET interval_days = ?,
+                repetition_count = ?,
+                last_reviewed_at = CURRENT_TIMESTAMP,
+                next_due_at = datetime('now', ?),
+                status = ?
+            WHERE schedule_id = ?
+            """,
+            (safe_int, max(0, int(new_rep_count)), offset_expr, safe_status, int(schedule_id)),
+        )
+        row = conn.execute(
+            "SELECT * FROM student_review_schedule WHERE schedule_id = ?",
+            (int(schedule_id),),
+        ).fetchone()
+    return {**dict(row), "next_due_at_local": to_local(row["next_due_at"])} if row else {}
+
+
+def create_adaptive_session(
+    *,
+    student_name: str,
+    subject: str,
+    concepts: list[str],
+    target_length: int,
+    hints_enabled: bool,
+    db_path: str | Path | None = None,
+) -> int:
+    """Create a persistent Adaptive Practice session scoped to one student."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO adaptive_sessions (
+                student_name, subject, concepts_json, target_length, hints_enabled, status
+            ) VALUES (?, ?, ?, ?, ?, 'active')
+            """,
+            (
+                " ".join(student_name.strip().split()),
+                subject.strip(),
+                json.dumps(list(concepts)),
+                int(target_length),
+                1 if hints_enabled else 0,
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def get_adaptive_session(
+    session_id: int,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Load an adaptive session plus its ordered step items."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        srow = conn.execute(
+            "SELECT * FROM adaptive_sessions WHERE session_id = ?",
+            (int(session_id),),
+        ).fetchone()
+        if srow is None:
+            return None
+        items = conn.execute(
+            """
+            SELECT asi.*, qs.question_text, qs.option_a, qs.option_b, qs.option_c, qs.option_d,
+                   qs.correct_option, qs.explanation, q.difficulty, q.topic
+            FROM adaptive_session_items AS asi
+            INNER JOIN questions AS qs ON qs.question_id = asi.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            WHERE asi.session_id = ?
+            ORDER BY asi.step_number ASC
+            """,
+            (int(session_id),),
+        ).fetchall()
+    session_d = dict(srow)
+    try:
+        session_d["concepts"] = json.loads(str(session_d.get("concepts_json") or "[]"))
+    except (json.JSONDecodeError, TypeError):
+        session_d["concepts"] = []
+    session_d["hints_enabled"] = bool(session_d["hints_enabled"])
+    session_d["items"] = [dict(r) for r in items]
+    return session_d
+
+
+def record_adaptive_step(
+    *,
+    session_id: int,
+    step_number: int,
+    question_id: int,
+    concept: str,
+    selection_reason: str,
+    selected_option: str,
+    is_correct: bool,
+    confidence: str | None,
+    hint_level: int,
+    awarded_credit: float,
+    time_seconds: float,
+    theta_before: float,
+    theta_after: float,
+    db_path: str | Path | None = None,
+) -> None:
+    """Persist one adaptive question step and update session counters atomically."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO adaptive_session_items (
+                session_id, step_number, question_id, concept, selection_reason,
+                selected_option, is_correct, confidence, hint_level, awarded_credit,
+                time_seconds, theta_before, theta_after, answered_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(session_id, question_id) DO NOTHING
+            """,
+            (
+                int(session_id),
+                int(step_number),
+                int(question_id),
+                concept,
+                selection_reason,
+                selected_option,
+                1 if is_correct else 0,
+                confidence,
+                int(hint_level),
+                round(float(awarded_credit), 3),
+                round(max(0.0, float(time_seconds)), 2),
+                round(float(theta_before), 4),
+                round(float(theta_after), 4),
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE adaptive_sessions
+            SET answered_count = (SELECT COUNT(*) FROM adaptive_session_items WHERE session_id = ?),
+                raw_correct_count = (SELECT COALESCE(SUM(is_correct), 0) FROM adaptive_session_items WHERE session_id = ?),
+                hint_adjusted_sum = (SELECT ROUND(COALESCE(SUM(awarded_credit), 0.0), 3) FROM adaptive_session_items WHERE session_id = ?)
+            WHERE session_id = ?
+            """,
+            (int(session_id), int(session_id), int(session_id), int(session_id)),
+        )
+
+
+def complete_adaptive_session(
+    session_id: int,
+    *,
+    ended_early: bool = False,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Finalize an adaptive session cleanly (`completed` or `ended_early`)."""
+    init_course_brain_db(db_path)
+    final_status = "ended_early" if ended_early else "completed"
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE adaptive_sessions
+            SET status = ?, completed_at = CURRENT_TIMESTAMP
+            WHERE session_id = ?
+            """,
+            (final_status, int(session_id)),
+        )
+    return get_adaptive_session(session_id, db_path=db_path)
+
+
+def upsert_question_item_stats(
+    stats_rows: list[dict[str, Any]],
+    *,
+    db_path: str | Path | None = None,
+) -> int:
+    """Persist recalculated item analytics into `question_item_stats` while keeping resolution flags."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        for row in stats_rows:
+            conn.execute(
+                """
+                INSERT INTO question_item_stats (
+                    question_id, attempt_count, correct_count, empirical_difficulty,
+                    distractor_counts_json, dead_distractors_json, discrimination_estimate,
+                    suspected_miskey, difficulty_mismatch, health_flags_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(question_id) DO UPDATE SET
+                    attempt_count = excluded.attempt_count,
+                    correct_count = excluded.correct_count,
+                    empirical_difficulty = excluded.empirical_difficulty,
+                    distractor_counts_json = excluded.distractor_counts_json,
+                    dead_distractors_json = excluded.dead_distractors_json,
+                    discrimination_estimate = excluded.discrimination_estimate,
+                    suspected_miskey = excluded.suspected_miskey,
+                    difficulty_mismatch = excluded.difficulty_mismatch,
+                    health_flags_json = excluded.health_flags_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    int(row["question_id"]),
+                    int(row["attempt_count"]),
+                    int(row["correct_count"]),
+                    row.get("empirical_difficulty"),
+                    json.dumps(row.get("distractor_counts") or {}),
+                    json.dumps(row.get("dead_distractors") or []),
+                    row.get("discrimination_estimate"),
+                    1 if row.get("suspected_miskey") else 0,
+                    1 if row.get("difficulty_mismatch") else 0,
+                    json.dumps(row.get("health_flags") or []),
+                ),
+            )
+    return len(stats_rows)
+
+
+def set_item_health_resolution(
+    question_id: int,
+    resolution: str,
+    note: str = "",
+    *,
+    db_path: str | Path | None = None,
+) -> None:
+    """Persist Faculty resolution (`open`, `snoozed`, `false_positive`, `revision_pending`, `resolved`)."""
+    init_course_brain_db(db_path)
+    valid = {"open", "snoozed", "false_positive", "revision_pending", "resolved"}
+    safe_res = resolution if resolution in valid else "open"
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO question_item_stats (question_id, faculty_resolution, resolution_note, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(question_id) DO UPDATE SET
+                faculty_resolution = excluded.faculty_resolution,
+                resolution_note = excluded.resolution_note,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(question_id), safe_res, str(note or "")[:300]),
+        )
+
+
+def retire_question_safely(
+    question_id: int,
+    *,
+    retired: bool = True,
+    db_path: str | Path | None = None,
+) -> None:
+    """Exclude an old question from future pickers WITHOUT mutating past quiz attempts."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE question_intelligence SET is_retired = ?, updated_at = CURRENT_TIMESTAMP WHERE question_id = ?",
+            (1 if retired else 0, int(question_id)),
+        )
+
+
+def get_all_question_item_stats(
+    *,
+    subject: str | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Load persisted item health records joined with question & metadata fields."""
+    init_course_brain_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if subject and subject != "All subjects":
+        clauses.append("q.subject = ?")
+        params.append(subject)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT qs.question_id, qs.quiz_id, qs.question_text, qs.option_a, qs.option_b, qs.option_c, qs.option_d,
+                   qs.correct_option, qs.explanation, q.subject, q.topic, q.difficulty,
+                   COALESCE(qw.status, 'published') AS workflow_status,
+                   COALESCE(qi.concept, q.topic) AS concept,
+                   COALESCE(qi.provenance, 'faculty') AS provenance,
+                   COALESCE(qi.review_status, 'approved') AS review_status,
+                   COALESCE(qi.evidence_status, 'evidence_missing') AS evidence_status,
+                   qi.quality_score,
+                   qi.audit_verdict,
+                   qi.duplicate_flag,
+                   qi.supersedes_question_id,
+                   COALESCE(qi.is_retired, 0) AS is_retired,
+                   COALESCE(qis.attempt_count, 0) AS attempt_count,
+                   COALESCE(qis.correct_count, 0) AS correct_count,
+                   qis.empirical_difficulty,
+                   COALESCE(qis.distractor_counts_json, '{{}}') AS distractor_counts_json,
+                   COALESCE(qis.dead_distractors_json, '[]') AS dead_distractors_json,
+                   qis.discrimination_estimate,
+                   COALESCE(qis.suspected_miskey, 0) AS suspected_miskey,
+                   COALESCE(qis.difficulty_mismatch, 0) AS difficulty_mismatch,
+                   COALESCE(qis.health_flags_json, '[]') AS health_flags_json,
+                   COALESCE(qis.faculty_resolution, 'open') AS faculty_resolution,
+                   COALESCE(qis.resolution_note, '') AS resolution_note
+            FROM questions AS qs
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id
+            LEFT JOIN question_intelligence AS qi ON qi.question_id = qs.question_id
+            LEFT JOIN question_item_stats AS qis ON qis.question_id = qs.question_id
+            {where_sql}
+            ORDER BY qs.question_id DESC
+            """,
+            tuple(params),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        for src_k, dst_k, default_v in (
+            ("distractor_counts_json", "distractor_counts", {}),
+            ("dead_distractors_json", "dead_distractors", []),
+            ("health_flags_json", "health_flags", []),
+        ):
+            try:
+                d[dst_k] = json.loads(str(d.get(src_k) or json.dumps(default_v)))
+            except (json.JSONDecodeError, TypeError):
+                d[dst_k] = default_v
+        d["quiz_code"] = format_quiz_code(int(d["quiz_id"]))
+        d["suspected_miskey"] = bool(d["suspected_miskey"])
+        d["difficulty_mismatch"] = bool(d["difficulty_mismatch"])
+        d["is_retired"] = bool(d["is_retired"])
+        out.append(d)
+    return out
+
+
+def create_repair_proposal(
+    *,
+    source_question_id: int,
+    proposed_question_text: str,
+    proposed_option_a: str,
+    proposed_option_b: str,
+    proposed_option_c: str,
+    proposed_option_d: str,
+    proposed_correct_option: str,
+    proposed_explanation: str,
+    evidence_chunk_id: int | None = None,
+    evidence_quote: str = "",
+    audit_score: float | None = None,
+    audit_verdict: str | None = None,
+    findings: list[str] | None = None,
+    trigger_flags: list[str] | None = None,
+    repair_mode: str = "RULE-BASED",
+    db_path: str | Path | None = None,
+) -> int:
+    """Create a pending Self-Healing Bank repair proposal without mutating existing questions."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        valid_cid = None
+        if evidence_chunk_id is not None:
+            chk = conn.execute(
+                "SELECT chunk_id FROM source_chunks WHERE chunk_id = ?",
+                (int(evidence_chunk_id),),
+            ).fetchone()
+            if chk is not None:
+                valid_cid = int(chk["chunk_id"])
+        cur = conn.execute(
+            """
+            INSERT INTO question_repair_proposals (
+                source_question_id, proposed_question_text, proposed_option_a,
+                proposed_option_b, proposed_option_c, proposed_option_d,
+                proposed_correct_option, proposed_explanation, evidence_chunk_id,
+                evidence_quote, audit_score, audit_verdict, findings_json,
+                trigger_flags_json, repair_mode, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+            """,
+            (
+                int(source_question_id),
+                proposed_question_text,
+                proposed_option_a,
+                proposed_option_b,
+                proposed_option_c,
+                proposed_option_d,
+                str(proposed_correct_option).upper(),
+                proposed_explanation,
+                valid_cid,
+                str(evidence_quote or "")[:360],
+                audit_score,
+                audit_verdict,
+                json.dumps(list(findings or [])),
+                json.dumps(list(trigger_flags or [])),
+                str(repair_mode or "RULE-BASED"),
+            ),
+        )
+        prop_id = int(cur.lastrowid)
+        conn.execute(
+            """
+            INSERT INTO question_item_stats (question_id, faculty_resolution, updated_at)
+            VALUES (?, 'revision_pending', CURRENT_TIMESTAMP)
+            ON CONFLICT(question_id) DO UPDATE SET
+                faculty_resolution = 'revision_pending',
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(source_question_id),),
+        )
+    return prop_id
+
+
+def list_repair_proposals(
+    *,
+    status: str | None = None,
+    source_question_id: int | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return Self-Healing Bank proposals joined with original question details."""
+    init_course_brain_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status and status != "All":
+        clauses.append("p.status = ?")
+        params.append(status)
+    if source_question_id is not None:
+        clauses.append("p.source_question_id = ?")
+        params.append(int(source_question_id))
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT p.*,
+                   qs.question_text AS orig_question_text,
+                   qs.option_a AS orig_option_a,
+                   qs.option_b AS orig_option_b,
+                   qs.option_c AS orig_option_c,
+                   qs.option_d AS orig_option_d,
+                   qs.correct_option AS orig_correct_option,
+                   qs.explanation AS orig_explanation,
+                   q.subject, q.topic, q.difficulty,
+                   sc.source_locator AS chunk_locator,
+                   sd.original_filename AS source_filename
+            FROM question_repair_proposals AS p
+            INNER JOIN questions AS qs ON qs.question_id = p.source_question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = qs.quiz_id
+            LEFT JOIN source_chunks AS sc ON sc.chunk_id = p.evidence_chunk_id
+            LEFT JOIN source_documents AS sd ON sd.document_id = sc.document_id
+            {where_sql}
+            ORDER BY p.proposal_id DESC
+            """,
+            tuple(params),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        for sk, dk in (("findings_json", "findings"), ("trigger_flags_json", "trigger_flags")):
+            try:
+                d[dk] = json.loads(str(d.get(sk) or "[]"))
+            except (json.JSONDecodeError, TypeError):
+                d[dk] = []
+        d["created_at_local"] = to_local(d.get("created_at"))
+        out.append(d)
+    return out
+
+
+def update_repair_proposal_status(
+    proposal_id: int,
+    *,
+    status: str,
+    candidate_question_id: int | None = None,
+    reviewer_note: str = "",
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Update a Self-Healing Bank proposal status (`approved`, `rejected`, `snoozed`, `false_positive`)."""
+    init_course_brain_db(db_path)
+    valid = {"pending", "approved", "rejected", "snoozed", "false_positive"}
+    safe_s = status if status in valid else "pending"
+    with get_conn(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE question_repair_proposals
+            SET status = ?,
+                candidate_question_id = COALESCE(?, candidate_question_id),
+                reviewer_note = ?,
+                reviewed_at = CURRENT_TIMESTAMP
+            WHERE proposal_id = ?
+            """,
+            (safe_s, candidate_question_id, str(reviewer_note or "")[:300], int(proposal_id)),
+        )
+        row = conn.execute(
+            "SELECT * FROM question_repair_proposals WHERE proposal_id = ?",
+            (int(proposal_id),),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def record_galaxy_coverage_event(
+    *,
+    question_id: int,
+    subject: str,
+    concept: str,
+    source_document_id: int | None = None,
+    action: str = "approved_coverage",
+    actor: str = "faculty",
+    db_path: str | Path | None = None,
+) -> int:
+    """Log an explicit Knowledge Galaxy coverage change linked to an approved question."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO galaxy_coverage_events (question_id, subject, concept, source_document_id, action, actor)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (int(question_id), subject.strip(), concept.strip() or subject.strip(), source_document_id, action, actor),
+        )
+        return int(cur.lastrowid)
+
+
+def get_galaxy_coverage_history(
+    *,
+    subject: str | None = None,
+    limit: int = 40,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Return ordered audit history showing which approved question & source covered each concept."""
+    init_course_brain_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if subject and subject != "All subjects":
+        clauses.append("gce.subject = ?")
+        params.append(subject)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min(int(limit), 200)))
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT gce.*, qs.question_text, sd.original_filename AS source_filename
+            FROM galaxy_coverage_events AS gce
+            INNER JOIN questions AS qs ON qs.question_id = gce.question_id
+            LEFT JOIN source_documents AS sd ON sd.document_id = gce.source_document_id
+            {where_sql}
+            ORDER BY gce.event_id DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        ).fetchall()
+    return [{**dict(r), "created_at_local": to_local(r["created_at"])} for r in rows]
+
 
 
 

@@ -31,8 +31,9 @@ def _slugify(value: str) -> str:
 
 
 def _open_receipts_for_draft(draft_quiz_id: int) -> None:
-    st.session_state["create_studio_subtab"] = "Receipts & Quality Gate"
-    st.session_state["_prev_create_studio_subtab"] = "Receipts & Quality Gate"
+    st.session_state["builder_mode"] = "Receipts & Approval"
+    st.session_state["_prev_builder_mode"] = "Receipts & Approval"
+    st.session_state["create_studio_subtab"] = "Receipts & Approval"
     st.session_state["receipts_selected_quiz_id"] = int(draft_quiz_id)
     st.session_state["_rcpt_apply_preselect"] = True
     st.session_state["active_workspace"] = "Create Quiz"

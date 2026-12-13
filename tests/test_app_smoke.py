@@ -26,6 +26,8 @@ FACULTY_WORKSPACES: tuple[tuple[str, str], ...] = (
 STUDENT_WORKSPACES: tuple[tuple[str, str], ...] = (
     ("s_nav_home", "Home"),
     ("s_nav_discover", "Discover Quizzes"),
+    ("s_nav_adaptive", "Adaptive Practice"),
+    ("s_nav_daily5", "Daily 5"),
     ("s_nav_assessments", "My Assessments"),
     ("s_nav_results", "My Results"),
     ("s_nav_history", "Attempt History"),
