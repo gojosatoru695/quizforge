@@ -73,22 +73,23 @@ Supplementary tables migrate idempotently in `db.init_course_brain_db()`: `sourc
 
 ## 5. Screenshots
 
-Submission PNG screenshots belong in `screenshots/`. Live automated Chromium screenshot capture against the running Dual-Portal + Innovation UI did not complete because the interactive browser panel was stopped under host user takeover (`[BROWSER_USER_TAKEOVER]`). Follow [CAPTURE_GUIDE.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/CAPTURE_GUIDE.md) against `http://localhost:8501` to record the full updated visual evidence set cleanly on disk:
+All **13 submission PNG screenshots** are saved under `screenshots/` and visually verified via headless Chrome (`1440×900`, plus responsive `1000×800` viewport checks confirming zero horizontal overflow and zero console/page errors; reproducible via [CAPTURE_GUIDE.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/CAPTURE_GUIDE.md)):
 
-| Evidence Slot | Required Filename | Target Workspace & Visual Content | Status |
+| Evidence Slot | Captured Filename | Verified Workspace & Visual Content | Status |
 | :--- | :--- | :--- | :--- |
-| App & Role Entry | `screenshots/01_app_running.png` | **Welcome to QuizForge AI** entry gate + Faculty **Create Quiz** view (`1440×900`) | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Database Tables | `screenshots/02_database_tables_created.png` | Faculty **Database & Validation Lab** (5 core + 19 extended tables, Schema & Live Preview) | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Course Brain & Galaxy | `screenshots/03a_course_brain_galaxy.png` | Faculty **Course Brain** ingestion report + **Knowledge Galaxy** constellation & Heatmap | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Receipts & Quality Audit | `screenshots/03b_receipts_and_audit.png` | **Receipts & Approval Queue** with `<mark>` highlighted quote & 10-dimension audit card | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Generated & Published Quiz | `screenshots/03_quiz_generated.png` | Published quiz metadata pills (`MOCK MODE`, `Pydantic v2 Validated ✓`, `QF-xxxxx`) | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Schema Validated | `screenshots/04_structured_question_valid.png` | **Faculty answer key** ON + expanded Pydantic JSON & Validation Inspector | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Student Focus Mode + Hints | `screenshots/05_take_quiz_focus_mode.png` | **Student Portal** Focus Mode runner, Hint Ladder Rung 1–3, confidence & progress bar | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Results & Mistake Autopsy | `screenshots/06_quiz_submitted_score.png` | **My Results** SVG Score Ring, Raw vs Hint-Adjusted KPIs & `Explain my mistake` RAG | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Incorrect Only Filter | `screenshots/07_review_incorrect_only.png` | Results filtered to `Incorrect only` with verified misconception labels & explanations | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Analytics & Radar | `screenshots/08_history_review.png` | Faculty **Results & Analytics** + **Misconception Radar** cohort breakdown | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Adaptive & Bank Health | `screenshots/08b_adaptive_and_bank_health.png` | Student **Adaptive Practice Compass** + Faculty **Bank Health & Self-Healing** repair view | Pending manual capture (`CAPTURE_GUIDE.md`) |
-| Validation Guards | `screenshots/09a_input_validation_error.png`, `09b_pydantic_failure_lab.png` | Blank-subject inline error + Validation Lab `FAILED AS EXPECTED` violation table | Pending manual capture (`CAPTURE_GUIDE.md`) |
+| App & Role Entry | [01_app_running.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/01_app_running.png) | **Welcome to QuizForge AI** entry gate displaying Faculty & Student Portal cards (`1440×900`) | **Captured & Verified** |
+| Database Tables | [02_database_tables_created.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/02_database_tables_created.png) | Faculty **Database & Validation Lab** (5 core tables status, Schema Overview expanded, live status cards) | **Captured & Verified** |
+| Course Brain & Galaxy | [03a_course_brain_galaxy.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/03a_course_brain_galaxy.png) | **Knowledge Galaxy** Plotly constellation, Topic Coverage Breakdown, FTS5 status & `Fill This Gap` | **Captured & Verified** |
+| Receipts & Quality Audit | [03b_receipts_and_audit.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/03b_receipts_and_audit.png) | **Receipts & Approval Queue** with cited source quote highlight, source locator, `Approve` / `Edit & Approve` & draft MCQ card | **Captured & Verified** |
+| Generated & Published Quiz | [03_quiz_generated.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/03_quiz_generated.png) | `Assessment Published · QF-00022`, Join Code chip, `Student Preview Mode` KPIs & crisp styled MCQ options | **Captured & Verified** |
+| Schema Validated | [04_structured_question_valid.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/04_structured_question_valid.png) | `MOCK MODE (Demo-Safe)` / `Pydantic v2 Validated ✓` pills & expanded `Pydantic JSON & Validation Inspector` | **Captured & Verified** |
+| Student Focus Mode + Hints | [05_take_quiz_focus_mode.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/05_take_quiz_focus_mode.png) | **Student Portal** Focus Mode runner (`3 / 5 answered`, `60%` progress bar, jump chips, radio card, confidence pills, hint toggle) | **Captured & Verified** |
+| Results & Score Breakdown | [06_quiz_submitted_score.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/06_quiz_submitted_score.png) | **My Assessments** post-submit summary (`2 / 5 correct · Raw Score (40.0%)`, SVG score ring, Raw vs Hint-Adjusted KPIs, `Download Review Report`) | **Captured & Verified** |
+| Incorrect Only Filter | [07_review_incorrect_only.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/07_review_incorrect_only.png) | Results filtered to `Incorrect only` (`Q02 × Incorrect`, red selected vs mint correct choice, explanation, next action & `Explain my mistake`) | **Captured & Verified** |
+| Analytics & History Review | [08_history_review.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/08_history_review.png) | Faculty **Results & Analytics** filters, cohort KPI bento cards (`38` attempts, `57.5%` avg), CSV export & live ledger | **Captured & Verified** |
+| Adaptive Practice Compass | [08b_adaptive_and_bank_health.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/08b_adaptive_and_bank_health.png) | Student **Adaptive Practice Compass** HUD (`Concept Focus`, `Mastery Band`, `Session Progress`, `Next-Question Rationale`) | **Captured & Verified** |
+| Input Validation Guard | [09a_input_validation_error.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/09a_input_validation_error.png) | Blank-Subject guard inside **Create Quiz** showing inline `Invalid Quiz Parameters: Subject: cannot be blank` banner | **Captured & Verified** |
+| Pydantic Failure Lab | [09b_pydantic_failure_lab.png](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/09b_pydantic_failure_lab.png) | Faculty **Validation Lab** showing `FAILED AS EXPECTED` (`1 violation(s) caught`) dataframe & zero DB corruption | **Captured & Verified** |
 
 ---
 
@@ -143,7 +144,7 @@ Full run log saved in [pytest_output.txt](file:///C:/Users/ahaad/.gemini/antigra
 | `tests/test_adaptive_and_healing.py` | Bounded heuristic mastery, no-repeat selection, Daily 5 scheduling, item-health traps & immutable repair, Galaxy refresh | **PASS** |
 | `tests/test_closed_loop_qa.py` | Pre-existing populated 5-table migration idempotence, corrupt upload & XSS filename safety, rejected-item detachment, full 32-step closed loop, empty & gap-fill LLM error recovery `AppTest` | **PASS** |
 
-Detailed verification status—including items blocked offline without external provider keys or live interactive browser visual capture—is recorded in [TEST_REPORT.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/docs/TEST_REPORT.md).
+Detailed verification status—covering both the `157` offline `pytest` assertions and live headless Chrome viewport/screenshot checks (`1440×900` & `1000×800`, `0` console/page errors)—plus external remote-provider key notes is recorded in [TEST_REPORT.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/docs/TEST_REPORT.md).
 
 ---
 

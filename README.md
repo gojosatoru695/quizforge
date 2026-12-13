@@ -116,11 +116,11 @@ ai-quiz-generator/
 │   ├── radar.py                  # Faculty Misconception Radar, Create Reteach Quiz & Insight Report (.md)
 │   ├── lab.py                    # Faculty-only Database & Pydantic Validation Lab
 │   └── studio.py                 # Legacy compatibility alias delegating to faculty_builder.render
-├── tests/                        # 17 pytest modules covering unit, DB, ingestion, retrieval, Hints, DNA & Adaptive
+├── tests/                        # 18 pytest modules covering unit, DB, ingestion, retrieval, Hints, DNA & Adaptive
 ├── docs/                         # INNOVATION_ARCHITECTURE.md, REQUIREMENT_TRACEABILITY.md & TEST_REPORT.md
 ├── evidence/                     # db_schema.txt, seed_counts.txt, pytest_output.txt
 ├── prompt_log/                   # Verbatim saved prompts (01–06, 08–13)
-└── screenshots/                  # CAPTURE_GUIDE.md & target directory for submission PNGs
+└── screenshots/                  # 13 verified headless PNG screenshots & CAPTURE_GUIDE.md
 ```
 
 ---
@@ -182,4 +182,4 @@ Current verified run: **157 passed** across `18` test modules (`tests/conftest.p
 
 ## Screenshots & Visual Evidence
 
-Submission screenshots belong in `screenshots/`. Follow the step-by-step capture instructions updated for the Dual-Portal workflow in [CAPTURE_GUIDE.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/CAPTURE_GUIDE.md).
+All **13 submission PNG screenshots** are captured and visually verified under `screenshots/` (`01_app_running.png` through `09b_pydantic_failure_lab.png`, verified at `1440×900` and `1000×800` with zero overflow and zero console/page errors). See the visual evidence inventory and reproducible click-paths in [CAPTURE_GUIDE.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/screenshots/CAPTURE_GUIDE.md) and Section 5 of [PROJECT_REPORT.md](file:///C:/Users/ahaad/.gemini/antigravity/scratch/ai-quiz-generator/PROJECT_REPORT.md).

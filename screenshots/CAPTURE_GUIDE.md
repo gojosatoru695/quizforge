@@ -1,6 +1,6 @@
 # Screenshot & Live Browser QA Capture Guide
 
-Automated browser capture did not run to completion because the interactive browser panel was held under host user takeover (`[BROWSER_USER_TAKEOVER]`). Use this exact click-path guide against `http://localhost:8501` to inspect Console logs, check `1000×800` and `1440×900` viewports, and save the submission PNGs into `screenshots/`.
+All **13 submission PNG screenshots** are captured under `screenshots/` via headless Chrome (`1440×900`, plus responsive `1000×800` viewport checks confirming `overflow=False` and zero DevTools Console or page errors). Use the click-path guide below if you want to reproduce or re-capture individual screens interactively against `http://localhost:8501`.
 
 ## Prerequisites (Windows PowerShell)
 
