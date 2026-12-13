@@ -39,6 +39,8 @@ COURSE_BRAIN_TABLES: tuple[str, ...] = (
     "question_evidence",
     "question_audits",
     "question_receipt_events",
+    "quiz_settings",
+    "attempt_question_diagnostics",
 )
 _ALL_ALLOWED_TABLE_SET = frozenset(ALLOWED_TABLES + COURSE_BRAIN_TABLES)
 
@@ -216,6 +218,31 @@ CREATE TABLE IF NOT EXISTS question_receipt_events (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS quiz_settings (
+    quiz_id INTEGER PRIMARY KEY REFERENCES quizzes(quiz_id) ON DELETE CASCADE,
+    hints_enabled INTEGER NOT NULL DEFAULT 1 CHECK(hints_enabled IN (0,1)),
+    credit_preset TEXT NOT NULL DEFAULT 'standard' CHECK(credit_preset IN ('standard','gentle','strict')),
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS attempt_question_diagnostics (
+    diagnostic_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    attempt_id INTEGER NOT NULL REFERENCES attempts(attempt_id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL REFERENCES questions(question_id) ON DELETE CASCADE,
+    confidence TEXT NULL CHECK(confidence IN ('guess','sure','certain')),
+    time_seconds REAL NOT NULL DEFAULT 0.0 CHECK(time_seconds >= 0.0),
+    hint_level INTEGER NOT NULL DEFAULT 0 CHECK(hint_level BETWEEN 0 AND 3),
+    awarded_credit REAL NOT NULL CHECK(awarded_credit >= 0.0 AND awarded_credit <= 1.0),
+    credit_preset TEXT NOT NULL DEFAULT 'standard',
+    evidence_chunk_id INTEGER NULL REFERENCES source_chunks(chunk_id) ON DELETE SET NULL,
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    evidence_locator TEXT NOT NULL DEFAULT '',
+    error_class TEXT NULL,
+    misconception_id INTEGER NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(attempt_id, question_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_source_docs_status ON source_documents(ingestion_status);
 CREATE INDEX IF NOT EXISTS idx_source_docs_subject ON source_documents(subject);
 CREATE INDEX IF NOT EXISTS idx_source_chunks_doc_id ON source_chunks(document_id);
@@ -227,6 +254,8 @@ CREATE INDEX IF NOT EXISTS idx_qe_chunk_id ON question_evidence(chunk_id);
 CREATE INDEX IF NOT EXISTS idx_qa_question_id ON question_audits(question_id);
 CREATE INDEX IF NOT EXISTS idx_qre_question_id ON question_receipt_events(question_id);
 CREATE INDEX IF NOT EXISTS idx_qre_quiz_id ON question_receipt_events(quiz_id);
+CREATE INDEX IF NOT EXISTS idx_aqd_attempt_id ON attempt_question_diagnostics(attempt_id);
+CREATE INDEX IF NOT EXISTS idx_aqd_question_id ON attempt_question_diagnostics(question_id);
 """
 
 _FTS5_SCHEMA_SQL = """
@@ -433,6 +462,14 @@ def _backfill_legacy_workflows(conn: sqlite3.Connection) -> None:
         WHERE provenance = 'faculty' AND evidence_status = 'evidence_missing'
         """
     )
+    if _table_exists(conn, "quiz_settings"):
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO quiz_settings (quiz_id, hints_enabled, credit_preset)
+            SELECT quiz_id, 1, 'standard'
+            FROM quizzes
+            """
+        )
 
 
 def init_course_brain_db(db_path: str | Path | None = None) -> dict[str, Any]:
@@ -570,17 +607,24 @@ def save_quiz(
     source_type: str | None = None,
     intelligence_items: list[Mapping[str, Any]] | None = None,
     evidence_items: list[list[Mapping[str, Any]]] | None = None,
+    hints_enabled: bool = True,
+    credit_preset: str = "standard",
 ) -> int:
     """Persist a quiz, its questions, generation log, and optional workflow metadata atomically."""
     validated = payload if isinstance(payload, QuizPayload) else QuizPayload.model_validate(payload)
     if workflow_status not in ("draft", "published", "bank", "archived"):
         raise ValueError(f"Unsupported workflow_status: {workflow_status}")
+    if credit_preset not in scoring.HINT_CREDIT_PRESETS:
+        raise ValueError(f"Unsupported credit_preset: {credit_preset}")
     mode, model_used, validation_status, latency_ms, raw_json = _extract_generation_meta(
         validated, meta
     )
     if description.strip():
         raw_json = _inject_description_json(raw_json, description)
-    init_db(db_path)
+    if (not hints_enabled) or credit_preset != "standard":
+        init_course_brain_db(db_path)
+    else:
+        init_db(db_path)
 
     with get_conn(db_path) as conn:
         cursor = conn.execute(
@@ -744,6 +788,18 @@ def save_quiz(
                             str(ev.get("source_locator") or ""),
                         ),
                     )
+        if _table_exists(conn, "quiz_settings"):
+            conn.execute(
+                """
+                INSERT INTO quiz_settings (quiz_id, hints_enabled, credit_preset, updated_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(quiz_id) DO UPDATE SET
+                    hints_enabled = excluded.hints_enabled,
+                    credit_preset = excluded.credit_preset,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (quiz_id, 1 if hints_enabled else 0, credit_preset),
+            )
         return quiz_id
 
 
@@ -764,6 +820,8 @@ def _hydrate_quiz_rows(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
         item["description"] = _extract_description_from_raw_json(raw_meta)
         item["created_at_local"] = to_local(item.get("created_at"))
         item["avg_percentage"] = float(item.get("avg_percentage") or 0.0)
+        item["hints_enabled"] = bool(item.get("hints_enabled", 1))
+        item["credit_preset"] = str(item.get("credit_preset") or "standard")
         results.append(item)
     return results
 
@@ -777,13 +835,21 @@ def get_all_quizzes(
     init_db(db_path)
     with get_conn(db_path) as conn:
         has_wf = _table_exists(conn, "quiz_workflow")
+        has_qs = _table_exists(conn, "quiz_settings")
         wf_join = "LEFT JOIN quiz_workflow AS qw ON qw.quiz_id = q.quiz_id" if has_wf else ""
+        qs_join = "LEFT JOIN quiz_settings AS qset ON qset.quiz_id = q.quiz_id" if has_qs else ""
         wf_select = (
             "COALESCE(qw.status, 'published') AS workflow_status, "
             "qw.quiz_code AS wf_quiz_code, "
             "COALESCE(qw.source_type, 'ai_generated') AS source_type,"
             if has_wf
             else "'published' AS workflow_status, NULL AS wf_quiz_code, 'ai_generated' AS source_type,"
+        )
+        qs_select = (
+            "COALESCE(qset.hints_enabled, 1) AS hints_enabled, "
+            "COALESCE(qset.credit_preset, 'standard') AS credit_preset,"
+            if has_qs
+            else "1 AS hints_enabled, 'standard' AS credit_preset,"
         )
         where_sql = ""
         params: list[Any] = []
@@ -800,6 +866,7 @@ def get_all_quizzes(
                 q.difficulty,
                 q.created_at,
                 {wf_select}
+                {qs_select}
                 COUNT(DISTINCT qs.question_id) AS question_count,
                 COUNT(DISTINCT a.attempt_id) AS attempt_count,
                 COALESCE(ROUND(AVG(a.percentage), 1), 0.0) AS avg_percentage,
@@ -833,6 +900,7 @@ def get_all_quizzes(
                 ) AS latest_raw_json
             FROM quizzes AS q
             {wf_join}
+            {qs_join}
             LEFT JOIN questions AS qs ON qs.quiz_id = q.quiz_id
             LEFT JOIN attempts AS a ON a.quiz_id = q.quiz_id
             {where_sql}
@@ -934,6 +1002,16 @@ def get_quiz_with_questions(
         result["questions"] = [dict(r) for r in question_rows]
         result["question_count"] = len(result["questions"])
         result["generation_log"] = dict(log_row) if log_row else None
+        if _table_exists(conn, "quiz_settings"):
+            srow = conn.execute(
+                "SELECT hints_enabled, credit_preset FROM quiz_settings WHERE quiz_id = ?",
+                (int(quiz_id),),
+            ).fetchone()
+            result["hints_enabled"] = bool(srow["hints_enabled"]) if srow else True
+            result["credit_preset"] = str(srow["credit_preset"]) if srow else "standard"
+        else:
+            result["hints_enabled"] = True
+            result["credit_preset"] = "standard"
         return result
 
 
@@ -1131,13 +1209,18 @@ def save_attempt(
     student_name: str,
     answers: dict[int, str | None] | Mapping[int | str, str | None],
     db_path: str | Path | None = None,
+    *,
+    diagnostics: Mapping[int | str, Mapping[str, Any]] | None = None,
 ) -> int:
-    """Score a quiz submission via `scoring.py` and persist attempt + answer rows atomically."""
+    """Score a quiz submission via `scoring.py` and persist attempt + answer + diagnostics atomically."""
     cleaned_name = " ".join(student_name.strip().split())
     if not cleaned_name:
         raise ValueError("Student name cannot be blank.")
 
-    init_db(db_path)
+    if diagnostics is not None:
+        init_course_brain_db(db_path)
+    else:
+        init_db(db_path)
     with get_conn(db_path) as conn:
         quiz_exists = conn.execute(
             "SELECT 1 FROM quizzes WHERE quiz_id = ?",
@@ -1168,7 +1251,21 @@ def save_attempt(
         if not questions:
             raise ValueError(f"Quiz {quiz_id} has no questions to score.")
 
-        score_result = scoring.evaluate(questions, answers)
+        active_preset = "standard"
+        if _table_exists(conn, "quiz_settings"):
+            srow = conn.execute(
+                "SELECT credit_preset FROM quiz_settings WHERE quiz_id = ?",
+                (int(quiz_id),),
+            ).fetchone()
+            if srow and srow["credit_preset"] in scoring.HINT_CREDIT_PRESETS:
+                active_preset = str(srow["credit_preset"])
+
+        score_result, diag_summary = scoring.evaluate_with_diagnostics(
+            questions,
+            answers,
+            diagnostics_by_qid=diagnostics,
+            credit_preset=active_preset,
+        )
 
         cursor = conn.execute(
             """
@@ -1214,6 +1311,52 @@ def save_attempt(
                 if row.question_id is not None
             ],
         )
+
+        if diagnostics is not None and _table_exists(conn, "attempt_question_diagnostics"):
+            valid_chunk_ids = {
+                int(r["chunk_id"])
+                for r in conn.execute("SELECT chunk_id FROM source_chunks").fetchall()
+            }
+            diag_rows_to_insert: list[tuple[Any, ...]] = []
+            for d_item in diag_summary["per_question_diagnostics"]:
+                qid_val = d_item.get("question_id")
+                if qid_val is None:
+                    continue
+                raw_cid = d_item.get("evidence_chunk_id")
+                safe_cid = int(raw_cid) if (raw_cid is not None and int(raw_cid) in valid_chunk_ids) else None
+                diag_rows_to_insert.append(
+                    (
+                        attempt_id,
+                        int(qid_val),
+                        d_item.get("confidence"),
+                        float(d_item.get("time_seconds") or 0.0),
+                        int(d_item.get("hint_level") or 0),
+                        float(d_item.get("awarded_credit") or 0.0),
+                        active_preset,
+                        safe_cid,
+                        str(d_item.get("evidence_quote") or "")[:500],
+                        str(d_item.get("evidence_locator") or "")[:200],
+                    )
+                )
+            if diag_rows_to_insert:
+                conn.executemany(
+                    """
+                    INSERT INTO attempt_question_diagnostics (
+                        attempt_id,
+                        question_id,
+                        confidence,
+                        time_seconds,
+                        hint_level,
+                        awarded_credit,
+                        credit_preset,
+                        evidence_chunk_id,
+                        evidence_quote,
+                        evidence_locator
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    diag_rows_to_insert,
+                )
         return attempt_id
 
 
@@ -1359,27 +1502,134 @@ def get_attempt_details(
 
     attempt = dict(row)
     pct = float(attempt["percentage"])
+    quiz_id_val = int(row["quiz_id"])
+
+    diag_map: dict[int, dict[str, Any]] = {}
+    linked_ev_map: dict[int, dict[str, Any]] = {}
+    credit_preset = "standard"
+    with get_conn(db_path) as conn:
+        if _table_exists(conn, "quiz_settings"):
+            srow = conn.execute(
+                "SELECT credit_preset FROM quiz_settings WHERE quiz_id = ?",
+                (quiz_id_val,),
+            ).fetchone()
+            if srow and srow["credit_preset"]:
+                credit_preset = str(srow["credit_preset"])
+        if _table_exists(conn, "attempt_question_diagnostics"):
+            drows = conn.execute(
+                """
+                SELECT aqd.*, sc.content AS chunk_content, sc.document_id,
+                       sd.original_filename AS evidence_filename
+                FROM attempt_question_diagnostics AS aqd
+                LEFT JOIN source_chunks AS sc ON sc.chunk_id = aqd.evidence_chunk_id
+                LEFT JOIN source_documents AS sd ON sd.document_id = sc.document_id
+                WHERE aqd.attempt_id = ?
+                """,
+                (attempt_id,),
+            ).fetchall()
+            for dr in drows:
+                diag_map[int(dr["question_id"])] = dict(dr)
+                if dr["credit_preset"]:
+                    credit_preset = str(dr["credit_preset"])
+        if _table_exists(conn, "question_evidence"):
+            qids = [int(ans["question_id"]) for ans in answer_rows]
+            if qids:
+                placeholders = ",".join("?" for _ in qids)
+                erows = conn.execute(
+                    f"""
+                    SELECT qe.question_id, qe.chunk_id, qe.evidence_quote, qe.source_locator,
+                           sc.source_locator AS chunk_locator, sc.content AS chunk_content,
+                           sd.original_filename
+                    FROM question_evidence AS qe
+                    INNER JOIN source_chunks AS sc ON sc.chunk_id = qe.chunk_id
+                    INNER JOIN source_documents AS sd ON sd.document_id = sc.document_id
+                    WHERE qe.question_id IN ({placeholders})
+                    ORDER BY sc.chunk_index ASC
+                    """,
+                    tuple(qids),
+                ).fetchall()
+                for er in erows:
+                    linked_ev_map.setdefault(int(er["question_id"]), dict(er))
+
+    has_diagnostics = len(diag_map) > 0
+    total_credit = 0.0
+    rungs_breakdown = {0: 0, 1: 0, 2: 0, 3: 0}
     per_question: list[dict[str, Any]] = []
     for idx, ans in enumerate(answer_rows, start=1):
+        qid = int(ans["question_id"])
         selected = ans["selected_option"]
         is_unanswered = selected is None
         is_correct = bool(ans["is_correct"])
-        per_question.append(
-            {
-                "question_number": idx,
-                "question_id": int(ans["question_id"]),
-                "question_text": ans["question_text"],
-                "option_a": ans["option_a"],
-                "option_b": ans["option_b"],
-                "option_c": ans["option_c"],
-                "option_d": ans["option_d"],
-                "selected_option": selected,
-                "correct_option": ans["correct_option"],
-                "is_correct": is_correct,
-                "is_unanswered": is_unanswered,
-                "explanation": ans["explanation"],
-            }
-        )
+        diag = diag_map.get(qid)
+        linked_ev = linked_ev_map.get(qid)
+
+        q_entry: dict[str, Any] = {
+            "question_number": idx,
+            "question_id": qid,
+            "question_text": ans["question_text"],
+            "option_a": ans["option_a"],
+            "option_b": ans["option_b"],
+            "option_c": ans["option_c"],
+            "option_d": ans["option_d"],
+            "selected_option": selected,
+            "correct_option": ans["correct_option"],
+            "is_correct": is_correct,
+            "is_unanswered": is_unanswered,
+            "explanation": ans["explanation"],
+        }
+        ev_quote = ""
+        ev_locator = ""
+        ev_source = ""
+        ev_chunk_id = None
+        if diag is not None:
+            rung_lvl = int(diag.get("hint_level") or 0)
+            conf_val = diag.get("confidence")
+            t_sec = float(diag.get("time_seconds") or 0.0)
+            awarded = float(diag.get("awarded_credit") or 0.0)
+            total_credit += awarded
+            rungs_breakdown[rung_lvl] = rungs_breakdown.get(rung_lvl, 0) + 1
+            ev_quote = str(diag.get("evidence_quote") or "")
+            ev_locator = str(diag.get("evidence_locator") or "")
+            ev_source = str(diag.get("evidence_filename") or "")
+            ev_chunk_id = diag.get("evidence_chunk_id")
+            if not ev_quote and linked_ev is not None:
+                ev_quote = str(linked_ev.get("evidence_quote") or "")
+                ev_locator = str(linked_ev.get("source_locator") or linked_ev.get("chunk_locator") or "")
+                ev_source = str(linked_ev.get("original_filename") or "")
+                ev_chunk_id = linked_ev.get("chunk_id")
+            q_entry.update(
+                {
+                    "hint_level": rung_lvl,
+                    "confidence": conf_val,
+                    "time_seconds": round(t_sec, 2),
+                    "awarded_credit": round(awarded, 2),
+                    "evidence_chunk_id": ev_chunk_id,
+                    "evidence_quote": ev_quote,
+                    "evidence_locator": ev_locator,
+                    "evidence_source": ev_source,
+                    "next_step_feedback": scoring.build_next_step_feedback(
+                        is_correct=is_correct,
+                        is_unanswered=is_unanswered,
+                        max_rung=rung_lvl,
+                        confidence=conf_val,
+                        has_evidence=bool(ev_quote),
+                    ),
+                }
+            )
+        elif linked_ev is not None:
+            q_entry.update(
+                {
+                    "evidence_chunk_id": linked_ev.get("chunk_id"),
+                    "evidence_quote": str(linked_ev.get("evidence_quote") or ""),
+                    "evidence_locator": str(linked_ev.get("source_locator") or linked_ev.get("chunk_locator") or ""),
+                    "evidence_source": str(linked_ev.get("original_filename") or ""),
+                }
+            )
+        per_question.append(q_entry)
+
+    total_q = int(attempt["total_questions"])
+    adj_score = round(total_credit, 2) if has_diagnostics else float(attempt["score"])
+    adj_pct = round((adj_score / total_q) * 100.0, 1) if (has_diagnostics and total_q > 0) else pct
 
     attempt["tier"] = scoring.get_mastery_tier(pct)
     attempt["correct"] = int(attempt["score"])
@@ -1390,6 +1640,12 @@ def get_attempt_details(
     attempt["attempted_at_local"] = to_local(attempt.get("attempted_at"))
     attempt["quiz_code"] = format_quiz_code(int(attempt["quiz_id"]))
     attempt["per_question"] = per_question
+    attempt["has_diagnostics"] = has_diagnostics
+    attempt["credit_preset"] = credit_preset
+    attempt["hint_adjusted_score"] = adj_score
+    attempt["hint_adjusted_percentage"] = adj_pct
+    attempt["hints_used_questions"] = sum(v for k, v in rungs_breakdown.items() if k >= 1)
+    attempt["rungs_breakdown"] = rungs_breakdown
     return attempt
 
 
@@ -3242,4 +3498,191 @@ def get_approved_style_candidates(
             (subject.strip(), max(1, min(int(limit), 100))),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Feature 3 — Hint Ladder Quiz Settings & Aggregate Diagnostics Analytics
+# ---------------------------------------------------------------------------
+
+
+def get_quiz_settings(
+    quiz_id: int,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Return Faculty Hint Ladder configuration (`hints_enabled`, `credit_preset`) for a quiz."""
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        row = conn.execute(
+            "SELECT quiz_id, hints_enabled, credit_preset FROM quiz_settings WHERE quiz_id = ?",
+            (int(quiz_id),),
+        ).fetchone()
+    if row is None:
+        return {"quiz_id": int(quiz_id), "hints_enabled": True, "credit_preset": "standard"}
+    preset = str(row["credit_preset"] or "standard")
+    if preset not in scoring.HINT_CREDIT_PRESETS:
+        preset = "standard"
+    return {
+        "quiz_id": int(row["quiz_id"]),
+        "hints_enabled": bool(row["hints_enabled"]),
+        "credit_preset": preset,
+    }
+
+
+def save_quiz_settings(
+    quiz_id: int,
+    *,
+    hints_enabled: bool,
+    credit_preset: str = "standard",
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Create or update Faculty Hint Ladder policy for a quiz without mutating `quizzes`."""
+    clean_preset = str(credit_preset or "standard").strip().lower()
+    if clean_preset not in scoring.HINT_CREDIT_PRESETS:
+        raise ValueError(
+            f"Unsupported credit_preset '{credit_preset}'. Choose one of {list(scoring.HINT_CREDIT_PRESETS)}."
+        )
+    init_course_brain_db(db_path)
+    with get_conn(db_path) as conn:
+        exists = conn.execute("SELECT 1 FROM quizzes WHERE quiz_id = ?", (int(quiz_id),)).fetchone()
+        if exists is None:
+            raise ValueError(f"Unknown quiz_id: {quiz_id}.")
+        conn.execute(
+            """
+            INSERT INTO quiz_settings (quiz_id, hints_enabled, credit_preset, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(quiz_id) DO UPDATE SET
+                hints_enabled = excluded.hints_enabled,
+                credit_preset = excluded.credit_preset,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(quiz_id), 1 if hints_enabled else 0, clean_preset),
+        )
+    return {
+        "quiz_id": int(quiz_id),
+        "hints_enabled": bool(hints_enabled),
+        "credit_preset": clean_preset,
+    }
+
+
+def get_faculty_hint_analytics(
+    *,
+    subject: str | None = None,
+    quiz_id: int | None = None,
+    difficulty: str | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Return cohort-aggregate Hint Ladder usage metrics (strictly aggregate; no student PII)."""
+    init_course_brain_db(db_path)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if subject and subject != "All subjects":
+        clauses.append("q.subject = ?")
+        params.append(subject)
+    if quiz_id is not None:
+        clauses.append("q.quiz_id = ?")
+        params.append(int(quiz_id))
+    if difficulty and difficulty in ("Easy", "Medium"):
+        clauses.append("q.difficulty = ?")
+        params.append(difficulty)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT
+                q.quiz_id,
+                q.subject,
+                q.topic,
+                q.difficulty,
+                aqd.hint_level,
+                aqd.awarded_credit,
+                aqd.time_seconds,
+                aa.is_correct
+            FROM attempt_question_diagnostics AS aqd
+            INNER JOIN attempts AS a ON a.attempt_id = aqd.attempt_id
+            INNER JOIN attempt_answers AS aa
+                ON aa.attempt_id = aqd.attempt_id AND aa.question_id = aqd.question_id
+            INNER JOIN quizzes AS q ON q.quiz_id = a.quiz_id
+            {where_sql}
+            """,
+            tuple(params),
+        ).fetchall()
+
+    rungs = {0: 0, 1: 0, 2: 0, 3: 0}
+    total_diag = len(rows)
+    no_hint_correct = 0
+    no_hint_total = 0
+    hinted_correct = 0
+    hinted_total = 0
+    total_credit = 0.0
+    total_time = 0.0
+    by_quiz: dict[int, dict[str, Any]] = {}
+
+    for r in rows:
+        lvl = max(0, min(3, int(r["hint_level"] or 0)))
+        rungs[lvl] += 1
+        correct_flag = bool(r["is_correct"])
+        credit = float(r["awarded_credit"] or 0.0)
+        t_s = float(r["time_seconds"] or 0.0)
+        total_credit += credit
+        total_time += t_s
+        if lvl == 0:
+            no_hint_total += 1
+            if correct_flag:
+                no_hint_correct += 1
+        else:
+            hinted_total += 1
+            if correct_flag:
+                hinted_correct += 1
+
+        qid_val = int(r["quiz_id"])
+        q_bucket = by_quiz.setdefault(
+            qid_val,
+            {
+                "quiz_code": format_quiz_code(qid_val),
+                "subject": str(r["subject"]),
+                "topic": str(r["topic"]),
+                "responses": 0,
+                "rung_1": 0,
+                "rung_2": 0,
+                "rung_3": 0,
+                "avg_credit_sum": 0.0,
+            },
+        )
+        q_bucket["responses"] += 1
+        q_bucket["avg_credit_sum"] += credit
+        if lvl == 1:
+            q_bucket["rung_1"] += 1
+        elif lvl == 2:
+            q_bucket["rung_2"] += 1
+        elif lvl == 3:
+            q_bucket["rung_3"] += 1
+
+    quiz_rows = [
+        {
+            "quiz_code": b["quiz_code"],
+            "subject": b["subject"],
+            "topic": b["topic"],
+            "responses": b["responses"],
+            "hints_used": b["rung_1"] + b["rung_2"] + b["rung_3"],
+            "rung_1": b["rung_1"],
+            "rung_2": b["rung_2"],
+            "rung_3": b["rung_3"],
+            "avg_credit_pct": round((b["avg_credit_sum"] / b["responses"]) * 100.0, 1) if b["responses"] else 0.0,
+        }
+        for b in sorted(by_quiz.values(), key=lambda x: x["quiz_code"], reverse=True)
+    ]
+
+    return {
+        "total_responses": total_diag,
+        "hints_opened_responses": hinted_total,
+        "hint_rate_pct": round((hinted_total / total_diag) * 100.0, 1) if total_diag else 0.0,
+        "rungs": rungs,
+        "unassisted_accuracy_pct": round((no_hint_correct / no_hint_total) * 100.0, 1) if no_hint_total else 0.0,
+        "assisted_accuracy_pct": round((hinted_correct / hinted_total) * 100.0, 1) if hinted_total else 0.0,
+        "avg_awarded_credit_pct": round((total_credit / total_diag) * 100.0, 1) if total_diag else 0.0,
+        "avg_time_seconds": round(total_time / total_diag, 1) if total_diag else 0.0,
+        "by_quiz": quiz_rows,
+    }
+
 

@@ -371,6 +371,7 @@ def render() -> None:
                             item,
                             item["selected_option"],
                             item["correct_option"],
+                            show_personal_signals=False,
                         ),
                         unsafe_allow_html=True,
                     )
@@ -406,6 +407,48 @@ def render() -> None:
                 "lowest_percentage": st.column_config.NumberColumn("Low %", format="%.1f%%"),
             },
         )
+
+        st.markdown("### Cohort Hint Ladder Usage (Aggregate Only)")
+        st.caption(
+            "Aggregate diagnostic summary across completed submissions — personal confidence/timing signals stay scoped strictly to each student."
+        )
+        hint_stats = db.get_faculty_hint_analytics(
+            subject=subj_filter,
+            quiz_id=quiz_filter,
+            difficulty=diff_filter,
+        )
+        if hint_stats["total_responses"] == 0:
+            st.caption("No Hint Ladder / diagnostic responses recorded yet under current filters.")
+        else:
+            rungs_map = hint_stats["rungs"]
+            st.markdown(
+                render_kpi_grid(
+                    [
+                        render_kpi_card("Diagnostic Responses", str(hint_stats["total_responses"]), accent="indigo"),
+                        render_kpi_card(
+                            "Hint Usage Rate",
+                            f"{hint_stats['hint_rate_pct']:.1f}%",
+                            hint=f"R1:{rungs_map.get(1,0)} · R2:{rungs_map.get(2,0)} · R3:{rungs_map.get(3,0)}",
+                            accent="amber",
+                        ),
+                        render_kpi_card(
+                            "Unassisted Accuracy",
+                            f"{hint_stats['unassisted_accuracy_pct']:.1f}%",
+                            accent="mint",
+                        ),
+                        render_kpi_card(
+                            "Hint-Assisted Accuracy",
+                            f"{hint_stats['assisted_accuracy_pct']:.1f}%",
+                            hint=f"Avg Credit {hint_stats['avg_awarded_credit_pct']:.1f}%",
+                            accent="live",
+                        ),
+                    ],
+                    cols=4,
+                ),
+                unsafe_allow_html=True,
+            )
+            if hint_stats["by_quiz"]:
+                st.dataframe(hint_stats["by_quiz"], width="stretch", hide_index=True)
 
     with tab_misses:
         st.markdown("### Most Missed Questions Across Cohort")

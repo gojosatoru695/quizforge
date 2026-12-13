@@ -463,6 +463,32 @@ def _render_question_editor_and_preview(draft: dict[str, Any]) -> None:
                         _bump_rev(draft)
                         st.rerun()
 
+    import scoring
+
+    # Hint Ladder policy bar for Faculty publishing
+    hp1, hp2 = st.columns([1.0, 1.4], gap="medium", vertical_alignment="center")
+    with hp1:
+        hints_en = st.toggle(
+            "Enable Hint Ladder",
+            value=bool(draft.get("hints_enabled", True)),
+            key="draft_hints_enabled_ctrl",
+        )
+        draft["hints_enabled"] = bool(hints_en)
+    with hp2:
+        preset_opts = list(scoring.HINT_CREDIT_PRESETS.keys())
+        cur_p = str(draft.get("credit_preset") or "standard")
+        if cur_p not in preset_opts:
+            cur_p = "standard"
+        chosen_p = st.selectbox(
+            "Hint Credit Schedule",
+            options=preset_opts,
+            index=preset_opts.index(cur_p),
+            format_func=lambda k: scoring.HINT_CREDIT_PRESETS[k]["label"],
+            key="draft_credit_preset_ctrl",
+            disabled=not bool(hints_en),
+        )
+        draft["credit_preset"] = chosen_p
+
     # Validate & Publish Bar
     pub1, pub2 = st.columns([1.4, 1.0], gap="medium")
     with pub1:
@@ -542,7 +568,13 @@ def _render_question_editor_and_preview(draft: dict[str, Any]) -> None:
             }
 
         try:
-            saved_id = db.save_quiz(payload, meta=meta, description=str(draft.get("description", "")))
+            saved_id = db.save_quiz(
+                payload,
+                meta=meta,
+                description=str(draft.get("description", "")),
+                hints_enabled=bool(draft.get("hints_enabled", True)),
+                credit_preset=str(draft.get("credit_preset") or "standard"),
+            )
         except (sqlite3.Error, ValueError) as exc:
             st.markdown(
                 render_alert("error", "Publish Failed", config.redact_secret(str(exc))),

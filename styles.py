@@ -194,6 +194,9 @@ _ADDITIVE_CSS = """
 .oa-chunk-excerpt { background: #0B1220; border: 1px solid rgba(99, 102, 241, .30); border-radius: 10px; padding: 12px 14px; font-size: .86rem; line-height: 1.58; color: #CBD5E1; margin-top: 8px; white-space: pre-wrap; word-break: break-word; }
 .oa-quote-hl { background: rgba(16, 185, 129, .24); color: #ECFDF5; border-bottom: 2px solid #10B981; border-radius: 4px; padding: 1px 4px; font-weight: 600; }
 .oa-audit-box { background: #0E1525; border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-top: 10px; }
+.oa-hint-card { background: rgba(99, 102, 241, .08); border: 1px solid rgba(99, 102, 241, .35); border-radius: 11px; padding: 11px 14px; margin-top: 8px; }
+.oa-hint-card.is-unavailable { background: rgba(148, 163, 184, .08); border-color: rgba(148, 163, 184, .28); }
+.oa-signal-note { margin-top: 8px; padding: 9px 12px; border-radius: 9px; background: rgba(16, 185, 129, .08); border: 1px solid rgba(16, 185, 129, .24); font-size: .85rem; color: #CBD5E1; line-height: 1.45; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; } }
 </style>
 """.strip()
@@ -387,6 +390,8 @@ def render_review_card(
     q: Any,
     chosen: str | None,
     correct_option: str,
+    *,
+    show_personal_signals: bool = True,
 ) -> str:
     """Return a graded review card with both color accents and explicit text/icon tags."""
     question_text = str(_q_field(q, "question_text"))
@@ -415,6 +420,37 @@ def render_review_card(
         + " "
         + render_status_pill(f"Correct: {norm_correct}", kind="valid")
     )
+
+    extra_blocks = ""
+    if show_personal_signals and isinstance(q, Mapping) and ("hint_level" in q or "awarded_credit" in q):
+        rung_lvl = int(q.get("hint_level") or 0)
+        credit_pts = float(q.get("awarded_credit") or 0.0)
+        conf_val = q.get("confidence")
+        t_sec = float(q.get("time_seconds") or 0.0)
+        rung_txt = f"Hint: Rung {rung_lvl}" if rung_lvl > 0 else "Hint: None"
+        pills += " " + render_status_pill(f"Credit: {credit_pts:.2f} pts", kind="live" if credit_pts > 0 else "slate")
+        pills += " " + render_status_pill(rung_txt, kind="warn" if rung_lvl > 0 else "valid")
+        if conf_val:
+            pills += " " + render_status_pill(f"Confidence: {str(conf_val).title()}", kind="info")
+        if t_sec > 0:
+            pills += " " + render_status_pill(f"Focus Time: {t_sec:.1f}s", kind="info")
+
+        next_step = str(q.get("next_step_feedback") or "").strip()
+        if next_step:
+            extra_blocks += (
+                f'<div class="oa-signal-note"><strong>Next Step:</strong> '
+                f"{_format_rich_text(next_step)}</div>"
+            )
+
+    if isinstance(q, Mapping) and q.get("evidence_quote"):
+        src_name = str(q.get("evidence_source") or "").strip()
+        src_loc = str(q.get("evidence_locator") or "").strip()
+        cite_hdr = " · ".join(p for p in (src_name, src_loc) if p) or "Course Notes"
+        extra_blocks += (
+            f'<div class="oa-signal-note" style="background:rgba(99,102,241,.07);border-color:rgba(99,102,241,.28);">'
+            f"<strong>Evidence Passage ({html.escape(cite_hdr)}):</strong> "
+            f'&ldquo;{_format_rich_text(q["evidence_quote"])}&rdquo;</div>'
+        )
 
     opt_rows: list[str] = []
     for letter in ("A", "B", "C", "D"):
@@ -446,6 +482,7 @@ def render_review_card(
           <div class="oa-q-text">{_format_rich_text(question_text)}</div>
           <div class="oa-opt-grid">{"".join(opt_rows)}</div>
           <div class="oa-explanation"><strong>Explanation:</strong> {_format_rich_text(explanation)}</div>
+          {extra_blocks}
         </div>
         """
     )
@@ -704,4 +741,70 @@ def render_audit_score_card(audit: Mapping[str, Any] | None) -> str:
         </div>
         """
     )
+
+
+def render_hint_card(
+    hint: Any,
+    *,
+    credit_weight: float | None = None,
+) -> str:
+    """Render one XSS-escaped progressive Hint Ladder rung card cleanly."""
+    rung = int(_q_field(hint, "rung") if hasattr(hint, "rung") or isinstance(hint, Mapping) else 1)
+    label = str(_q_field(hint, "rung_label") or f"Rung {rung}")
+    text = str(_q_field(hint, "hint_text") or "")
+    status = str(_q_field(hint, "validation_status") or "valid")
+    fname = str(_q_field(hint, "source_filename") or "")
+    loc = str(_q_field(hint, "source_locator") or "")
+    elim = list(_q_field(hint, "eliminated_options") or [])
+
+    if status == "unavailable":
+        pills = (
+            render_status_pill(f"Rung {rung} · {label}", kind="info")
+            + " "
+            + render_status_pill("Unavailable · No Credit Penalty", kind="warn")
+        )
+        return _compact_html(
+            f"""
+            <div class="oa-hint-card is-unavailable">
+              <div class="oa-pill-row" style="margin-bottom:4px;">{pills}</div>
+              <div style="font-size:.87rem;color:#CBD5E1;line-height:1.45;">{_format_rich_text(text)}</div>
+            </div>
+            """
+        )
+
+    status_pill = (
+        render_status_pill("Safe Fallback Cue", kind="warn")
+        if status == "replaced_safe_cue"
+        else render_status_pill("Grounded & Leak-Checked ✓", kind="valid")
+    )
+    weight_pill = (
+        " " + render_status_pill(f"Credit Cap: {credit_weight:.2f}×", kind="live")
+        if credit_weight is not None
+        else ""
+    )
+    cite_html = (
+        f'<div style="font-size:.79rem;color:#94A3B8;margin-top:5px;">'
+        f'Source: <code class="oa-inline-code">{html.escape(" · ".join(p for p in (fname, loc) if p))}</code></div>'
+        if (fname or loc)
+        else ""
+    )
+    elim_html = (
+        f'<div style="margin-top:6px;">{render_status_pill(f"Ruled Out: {', '.join(str(x) for x in elim)}", kind="error")}</div>'
+        if (rung == 3 and elim)
+        else ""
+    )
+    return _compact_html(
+        f"""
+        <div class="oa-hint-card">
+          <div class="oa-pill-row" style="margin-bottom:5px;">
+            {render_status_pill(f'Rung {rung} · {label}', kind='live')}
+            {status_pill}{weight_pill}
+          </div>
+          <div style="font-size:.90rem;color:#E5E7EB;line-height:1.5;">{_format_rich_text(text)}</div>
+          {elim_html}
+          {cite_html}
+        </div>
+        """
+    )
+
 

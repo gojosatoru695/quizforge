@@ -15,6 +15,157 @@ from pydantic import BaseModel, Field
 
 from schemas import MCQItem
 
+HINT_CREDIT_PRESETS: dict[str, dict[str, Any]] = {
+    "standard": {
+        "label": "Standard (1.00 / 0.75 / 0.50 / 0.25)",
+        "description": "Balanced partial credit: Rung 1 caps at 0.75, Rung 2 at 0.50, Rung 3 at 0.25.",
+        "weights": {0: 1.00, 1: 0.75, 2: 0.50, 3: 0.25},
+    },
+    "gentle": {
+        "label": "Gentle Support (1.00 / 0.85 / 0.65 / 0.40)",
+        "description": "Encourages formative scaffolding with higher credit retention on hints.",
+        "weights": {0: 1.00, 1: 0.85, 2: 0.65, 3: 0.40},
+    },
+    "strict": {
+        "label": "Strict Mastery (1.00 / 0.60 / 0.30 / 0.10)",
+        "description": "Near-exam grading weight reserving most points for unassisted answers.",
+        "weights": {0: 1.00, 1: 0.60, 2: 0.30, 3: 0.10},
+    },
+}
+
+
+def get_credit_schedule(preset: str = "standard") -> dict[str, Any]:
+    """Return a validated credit-schedule preset definition."""
+    key = str(preset or "standard").strip().lower()
+    return HINT_CREDIT_PRESETS.get(key, HINT_CREDIT_PRESETS["standard"])
+
+
+def compute_awarded_credit(
+    *,
+    is_correct: bool,
+    max_rung: int,
+    credit_preset: str = "standard",
+) -> float:
+    """Compute awarded points using ONLY the highest hint rung opened (0.0 on wrong/blank)."""
+    if not is_correct:
+        return 0.0
+    schedule = get_credit_schedule(credit_preset)["weights"]
+    clamped = max(0, min(3, int(max_rung)))
+    return float(schedule[clamped])
+
+
+def build_next_step_feedback(
+    *,
+    is_correct: bool,
+    is_unanswered: bool,
+    max_rung: int,
+    confidence: str | None = None,
+    has_evidence: bool = False,
+) -> str:
+    """Return concise, supportive non-punitive learning feedback per question."""
+    conf_lbl = str(confidence or "").strip().lower()
+    if is_unanswered:
+        return (
+            "Skipped on this attempt. Review the course rationale below and try answering "
+            "with a Rung 1 concept nudge on retake before guessing."
+        )
+    if not is_correct:
+        if conf_lbl == "certain":
+            return (
+                "High-confidence mismatch — revisit the underlying rule in the cited passage "
+                "below to clear up why this distractor seemed true."
+                if has_evidence
+                else "High-confidence mismatch — re-read the explanation closely to align your mental model."
+            )
+        return (
+            "Needs another look — trace the highlighted reasoning and note why the correct option satisfies every constraint."
+        )
+    if max_rung == 0:
+        if conf_lbl == "guess":
+            return "Correct without hints on low confidence — glance at the rationale to turn this lucky guess into solid mastery."
+        return "Independent mastery verified — answered accurately with zero hints needed."
+    if max_rung == 1:
+        return "Solved with a brief concept nudge (Rung 1) — practice recalling that trigger independently next pass."
+    if max_rung == 2:
+        return "Solved using the source passage clue (Rung 2) — summarize the core rule in your own words to lock it in."
+    return "Solved after narrowing options (Rung 3) — revisit the passage and distractors so you can eliminate wrong ideas solo."
+
+
+def evaluate_with_diagnostics(
+    questions: Sequence[MCQItem | Mapping[str, Any]],
+    answers: Mapping[int | str, str | None],
+    *,
+    diagnostics_by_qid: Mapping[int | str, Mapping[str, Any]] | None = None,
+    credit_preset: str = "standard",
+) -> tuple[ScoreResult, dict[str, Any]]:
+    """Compute untouched raw `ScoreResult` plus hint-adjusted partial credit & diagnostic summary."""
+    raw_res = evaluate(questions, answers)
+    diag_lookup = diagnostics_by_qid or {}
+    rungs_counts = {0: 0, 1: 0, 2: 0, 3: 0}
+    total_credit = 0.0
+    hints_opened_questions = 0
+    per_q_diag: list[dict[str, Any]] = []
+
+    for row in raw_res.per_question:
+        qid = row.question_id
+        d_raw = {}
+        if qid is not None:
+            d_raw = dict(diag_lookup.get(qid) or diag_lookup.get(str(qid)) or {})
+        if not d_raw:
+            d_raw = dict(diag_lookup.get(row.question_number) or diag_lookup.get(str(row.question_number)) or {})
+
+        max_rung = max(0, min(3, int(d_raw.get("hint_level") or 0)))
+        conf_val = d_raw.get("confidence")
+        if conf_val not in ("guess", "sure", "certain"):
+            conf_val = None
+        time_sec = round(max(0.0, float(d_raw.get("time_seconds") or 0.0)), 2)
+
+        credit = compute_awarded_credit(
+            is_correct=row.is_correct,
+            max_rung=max_rung,
+            credit_preset=credit_preset,
+        )
+        total_credit += credit
+        rungs_counts[max_rung] = rungs_counts.get(max_rung, 0) + 1
+        if max_rung >= 1:
+            hints_opened_questions += 1
+
+        ev_quote = str(d_raw.get("evidence_quote") or "")
+        per_q_diag.append(
+            {
+                "question_id": qid,
+                "question_number": row.question_number,
+                "hint_level": max_rung,
+                "confidence": conf_val,
+                "time_seconds": time_sec,
+                "awarded_credit": round(credit, 2),
+                "evidence_chunk_id": d_raw.get("evidence_chunk_id"),
+                "evidence_quote": ev_quote,
+                "evidence_locator": str(d_raw.get("evidence_locator") or ""),
+                "next_step_feedback": build_next_step_feedback(
+                    is_correct=row.is_correct,
+                    is_unanswered=row.is_unanswered,
+                    max_rung=max_rung,
+                    confidence=conf_val,
+                    has_evidence=bool(ev_quote),
+                ),
+            }
+        )
+
+    total_q = raw_res.total
+    adj_points = round(total_credit, 2)
+    adj_pct = round((adj_points / total_q) * 100.0, 1) if total_q > 0 else 0.0
+    diag_summary = {
+        "credit_preset": str(credit_preset or "standard"),
+        "hint_adjusted_score": adj_points,
+        "max_possible_points": float(total_q),
+        "hint_adjusted_percentage": adj_pct,
+        "hints_opened_questions": hints_opened_questions,
+        "rungs_breakdown": rungs_counts,
+        "per_question_diagnostics": per_q_diag,
+    }
+    return raw_res, diag_summary
+
 
 class QuestionReviewRow(BaseModel):
     """Per-question evaluation outcome for UI rendering and persistence."""
@@ -208,13 +359,24 @@ def build_review_markdown(
         f"- **Difficulty:** {diff}",
         f"- **Score:** {score_val} / {total_val} ({pct_val:.1f}%)",
         f"- **Mastery Tier:** {tier_val}",
-        f"- **Attempted At:** {ts_val}",
-        "",
-        "---",
-        "",
-        "## Question-by-Question Review",
-        "",
     ]
+    if attempt_details and attempt_details.get("has_diagnostics"):
+        adj_pts = float(attempt_details.get("hint_adjusted_score", score_val))
+        adj_pct = float(attempt_details.get("hint_adjusted_percentage", pct_val))
+        preset_lbl = str(attempt_details.get("credit_preset") or "standard")
+        lines.append(
+            f"- **Hint-Adjusted Score:** {adj_pts:.2f} / {total_val} pts ({adj_pct:.1f}% · preset `{preset_lbl}`)"
+        )
+    lines.extend(
+        [
+            f"- **Attempted At:** {ts_val}",
+            "",
+            "---",
+            "",
+            "## Question-by-Question Review",
+            "",
+        ]
+    )
 
     for idx, item in enumerate(items, start=1):
         q_num = item.get("question_number", idx)
@@ -239,6 +401,21 @@ def build_review_markdown(
                 f"- **Your Answer:** {selected or 'Unanswered'}",
                 f"- **Correct Answer:** {item['correct_option']}",
                 f"- **Explanation:** {item['explanation']}",
+                *(
+                    [
+                        f"- **Learning Signals:** Rung {int(item.get('hint_level') or 0)} opened · "
+                        f"Awarded Credit: {float(item.get('awarded_credit', 1.0 if is_correct else 0.0)):.2f} pts"
+                        + (f" · Confidence: {item['confidence']}" if item.get("confidence") else "")
+                        + (f" · Time: {float(item.get('time_seconds') or 0.0):.1f}s" if item.get("time_seconds") else "")
+                    ]
+                    if "hint_level" in item
+                    else []
+                ),
+                *(
+                    [f"- **Evidence Citation:** {item['evidence_locator']} — \"{item['evidence_quote']}\""]
+                    if item.get("evidence_quote")
+                    else []
+                ),
                 "",
             ]
         )

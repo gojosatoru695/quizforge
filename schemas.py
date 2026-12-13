@@ -584,3 +584,102 @@ class AuditReport(BaseModel):
         self.quality_score = computed
         return self
 
+
+ConfidenceLevel = Literal["guess", "sure", "certain"]
+HintCreditPreset = Literal["standard", "gentle", "strict"]
+HintValidationStatus = Literal["valid", "replaced_safe_cue", "unavailable"]
+HintRungLabel = Literal["Concept Nudge", "Source Passage", "Elimination Help"]
+
+
+class HintResult(BaseModel):
+    """Strict validated schema returned for every generated or offline Hint Ladder rung."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rung: int = Field(ge=1, le=3)
+    rung_label: HintRungLabel
+    hint_text: str = Field(default="", max_length=700)
+    source_chunk_ids: list[int] = Field(default_factory=list)
+    source_quote: str = Field(default="", max_length=500)
+    source_filename: str = Field(default="", max_length=200)
+    source_locator: str = Field(default="", max_length=200)
+    eliminated_options: list[OptionLetter] = Field(default_factory=list)
+    remaining_options: list[OptionLetter] = Field(default_factory=list)
+    validation_status: HintValidationStatus = "valid"
+    guard_notes: list[str] = Field(default_factory=list)
+    generation_mode: str = Field(default="RULE-BASED", max_length=40)
+
+    @field_validator("hint_text", "source_quote", "source_filename", "source_locator", mode="before")
+    @classmethod
+    def _clean_hint_strings(cls, value: object) -> str:
+        return _collapse_whitespace(str(value or ""))
+
+    @field_validator("source_chunk_ids", mode="before")
+    @classmethod
+    def _clean_chunk_ids(cls, value: object) -> list[int]:
+        if not isinstance(value, (list, tuple)):
+            return []
+        out: list[int] = []
+        for x in value:
+            try:
+                num = int(x)
+                if num > 0 and num not in out:
+                    out.append(num)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    @model_validator(mode="after")
+    def _check_rung_structure(self) -> "HintResult":
+        expected_labels = {1: "Concept Nudge", 2: "Source Passage", 3: "Elimination Help"}
+        if self.rung_label != expected_labels[self.rung]:
+            raise ValueError(f"rung {self.rung} must have rung_label '{expected_labels[self.rung]}'")
+        if self.validation_status != "unavailable":
+            if not self.source_chunk_ids:
+                raise ValueError("available hint must reference at least one grounded source_chunk_id")
+            if not self.hint_text:
+                raise ValueError("available hint cannot have empty hint_text")
+        if self.rung == 3 and self.validation_status == "valid":
+            if len(self.eliminated_options) != 2 or len(set(self.eliminated_options)) != 2:
+                raise ValueError("rung 3 valid hint must eliminate exactly 2 distinct incorrect options")
+            if len(self.remaining_options) != 2 or set(self.eliminated_options) & set(self.remaining_options):
+                raise ValueError("rung 3 remaining_options must be disjoint 2 options")
+        return self
+
+
+class QuizHintSettings(BaseModel):
+    """Per-quiz faculty Hint Ladder enablement & partial-credit schedule configuration."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    quiz_id: int = Field(ge=1)
+    hints_enabled: bool = True
+    credit_preset: HintCreditPreset = "standard"
+
+
+class QuestionDiagnosticInput(BaseModel):
+    """Validated per-question hint, confidence, and timing diagnostic payload at submit."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    question_id: int = Field(ge=1)
+    confidence: ConfidenceLevel | None = None
+    time_seconds: float = Field(default=0.0, ge=0.0)
+    hint_level: int = Field(default=0, ge=0, le=3)
+    evidence_chunk_id: int | None = Field(default=None, ge=1)
+    evidence_quote: str = Field(default="", max_length=500)
+    evidence_locator: str = Field(default="", max_length=200)
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _normalize_conf(cls, value: object) -> ConfidenceLevel | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip().lower()
+        if not cleaned:
+            return None
+        if cleaned not in ("guess", "sure", "certain"):
+            raise ValueError("confidence must be Guess, Sure, Certain, or None")
+        return cleaned  # type: ignore[return-value]
+
+

@@ -539,6 +539,32 @@ def render_my_quizzes() -> None:
                         unsafe_allow_html=True,
                     )
 
+            import scoring as _cat_scoring
+
+            with st.expander("Hint Ladder Policy & Credit Schedule", expanded=False):
+                cur_en = bool(q.get("hints_enabled", True))
+                cur_pr = str(q.get("credit_preset") or "standard")
+                preset_keys = list(_cat_scoring.HINT_CREDIT_PRESETS.keys())
+                if cur_pr not in preset_keys:
+                    cur_pr = "standard"
+                hc1, hc2, hc3 = st.columns([0.9, 1.4, 0.8], gap="small", vertical_alignment="bottom")
+                with hc1:
+                    new_en = st.toggle("Enable Hints", value=cur_en, key=f"myq_hint_en_{qid}")
+                with hc2:
+                    new_pr = st.selectbox(
+                        "Partial Credit Preset",
+                        options=preset_keys,
+                        index=preset_keys.index(cur_pr),
+                        format_func=lambda k: _cat_scoring.HINT_CREDIT_PRESETS[k]["label"],
+                        key=f"myq_hint_pr_{qid}",
+                        disabled=not bool(new_en),
+                    )
+                with hc3:
+                    if st.button("Save Policy", key=f"myq_hint_save_{qid}", width="stretch"):
+                        db.save_quiz_settings(qid, hints_enabled=bool(new_en), credit_preset=str(new_pr))
+                        st.toast(f"Saved Hint Ladder policy for {q['quiz_code']}.")
+                        st.rerun()
+
 
 def render_assignments() -> None:
     """3E. Assignments & Sessions view exposing published quiz join codes & participation."""

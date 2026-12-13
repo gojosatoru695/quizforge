@@ -207,6 +207,22 @@ def render() -> None:
                         args=(int(selected_quiz_id),),
                     )
                 else:
+                    import scoring as _scoring
+
+                    q_settings = db.get_quiz_settings(int(selected_quiz_id))
+                    rc_h = st.checkbox(
+                        "Enable Hint Ladder on publish",
+                        value=bool(q_settings["hints_enabled"]),
+                        key=f"rcpt_hints_en_{selected_quiz_id}",
+                    )
+                    rc_p = st.selectbox(
+                        "Credit Schedule Preset",
+                        options=list(_scoring.HINT_CREDIT_PRESETS.keys()),
+                        index=list(_scoring.HINT_CREDIT_PRESETS.keys()).index(str(q_settings["credit_preset"])),
+                        format_func=lambda k: _scoring.HINT_CREDIT_PRESETS[k]["label"],
+                        key=f"rcpt_credit_preset_{selected_quiz_id}",
+                        disabled=not bool(rc_h),
+                    )
                     if st.button(
                         "Publish Approved Quiz →",
                         key=f"rcpt_pub_btn_{selected_quiz_id}",
@@ -214,6 +230,11 @@ def render() -> None:
                         width="stretch",
                     ):
                         try:
+                            db.save_quiz_settings(
+                                int(selected_quiz_id),
+                                hints_enabled=bool(rc_h),
+                                credit_preset=str(rc_p),
+                            )
                             code = db.publish_draft_quiz(int(selected_quiz_id))
                             st.session_state["_receipts_flash_ok"] = (
                                 f"Published Quiz #{selected_quiz_id} as `{code}` cleanly to Student Portal."

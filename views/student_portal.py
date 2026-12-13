@@ -10,6 +10,7 @@ from uuid import uuid4
 import streamlit as st
 
 import db
+import scoring
 from styles import (
     render_alert,
     render_kpi_card,
@@ -22,6 +23,7 @@ from styles import (
 from views.arena import (
     clear_student_quiz_answers,
     get_student_quiz_answers,
+    pause_student_quiz_timers,
     render_assessment_runner,
     render_attempt_results,
 )
@@ -45,17 +47,21 @@ STUDENT_NAV_ITEMS: tuple[tuple[str, str], ...] = (
 
 
 def _nav_student(workspace: str) -> None:
+    if workspace != "My Assessments":
+        pause_student_quiz_timers(str(st.session_state.get("current_student", "Aarav Sharma")))
     st.session_state["active_workspace"] = workspace
     st.session_state["workspace"] = workspace
 
 
 def _switch_to_portal_gate() -> None:
+    pause_student_quiz_timers(str(st.session_state.get("current_student", "Aarav Sharma")))
     st.session_state["active_role"] = None
     st.session_state["faculty_preview_mode"] = False
     st.session_state["arena_confirm_unanswered"] = False
 
 
 def _switch_to_faculty_portal() -> None:
+    pause_student_quiz_timers(str(st.session_state.get("current_student", "Aarav Sharma")))
     st.session_state["active_role"] = "faculty"
     st.session_state["active_workspace"] = "Overview"
     st.session_state["workspace"] = "Overview"
@@ -65,6 +71,8 @@ def _switch_to_faculty_portal() -> None:
 
 def _on_student_profile_change() -> None:
     """Switch active student cleanly and isolate transient UI/result state."""
+    prev_student = str(st.session_state.get("current_student", "Aarav Sharma"))
+    pause_student_quiz_timers(prev_student)
     chosen = st.session_state.get("student_profile_select")
     if chosen in STUDENT_PROFILES:
         st.session_state["current_student"] = chosen
@@ -81,6 +89,7 @@ def _on_student_profile_change() -> None:
 
 def _open_quiz_instructions(quiz_id: int) -> None:
     """Open Assessment Instructions cleanly for a published quiz."""
+    pause_student_quiz_timers(str(st.session_state.get("current_student", "Aarav Sharma")))
     st.session_state["student_active_quiz_id"] = int(quiz_id)
     st.session_state["active_quiz_id"] = int(quiz_id)
     st.session_state["student_stage"] = "instructions"
@@ -506,8 +515,32 @@ def _render_my_assessments(student_name: str) -> None:
                     "**Assessment Instructions:**\n"
                     "- Switch freely between **Focus Mode** (one question at a time) and **Exam Sheet** (all questions) without losing selections.\n"
                     "- Unanswered questions trigger a confirmation prompt before final submission.\n"
+                    "- Optional **Confidence** tags (`Guess`, `Sure`, `Certain`) and Focus-mode active time are saved strictly as formative learning signals.\n"
                     "- Correct answers and explanations appear strictly after submission."
                 )
+
+                hints_enabled = bool(quiz_data.get("hints_enabled", True))
+                credit_preset = str(quiz_data.get("credit_preset") or "standard")
+                if hints_enabled:
+                    sched = scoring.get_credit_schedule(credit_preset)
+                    w = sched["weights"]
+                    st.markdown(
+                        render_alert(
+                            "info",
+                            f"Hint Ladder Enabled · {sched['label']}",
+                            f"Each question offers up to **3 progressive rungs** (Concept Nudge `{w[1]:.2f}×`, Source Passage `{w[2]:.2f}×`, Elimination Help `{w[3]:.2f}×`; unassisted `{w[0]:.2f}×`; wrong/blank `0.00`). Only the **highest rung opened** per question counts (penalties never stack), and **Raw Score** stays separate from **Hint-Adjusted Score**.",
+                        ),
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.markdown(
+                        render_alert(
+                            "info",
+                            "Hint Ladder Disabled",
+                            "Hints are turned off by faculty for this assessment; scoring follows raw accuracy directly.",
+                        ),
+                        unsafe_allow_html=True,
+                    )
 
                 in_prog = sum(
                     1

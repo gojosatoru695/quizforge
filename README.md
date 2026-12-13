@@ -53,6 +53,15 @@ QuizForge AI separates educator authoring/analytics from learner assessment work
 - **Deterministic Score & Thresholds:** Quality scores (`0`–`100`) are computed deterministically across 10 weighted dimensions. Default thresholds in `.env.example` are **`AUDIT_PASS_THRESHOLD=75.0`** and **`AUDIT_REVISE_THRESHOLD=50.0`**. Deterministic blockers (invalid schema, duplicate options, duplicate stems, missing/unverified quotes) automatically block passing scores and `"pass"` verdicts.
 - **Receipt & Provenance Badges:** Receipt states are `Evidence missing`, `Evidence check failed`, `Evidence verified`, and `Faculty approved`; Provenance states are `Bank`, `AI Draft`, `AI Verified`, and `Faculty Approved`. Explicit faculty approval is required before `publish_draft_quiz()` exposes any grounded draft to the Student Portal, and editing published/attempted questions clones a new version (`supersedes_question_id`) to keep attempt history immutable.
 
+### Hint Ladder, Partial Credit & Student Signals (`services/hint_service.py`, `scoring.py`)
+- **Three Progressive Grounded Rungs (`HintResult`):**
+  1. **Concept Nudge (Rung 1):** Short cue recalling concept/preconditions without revealing answer words or option letters.
+  2. **Source Passage (Rung 2):** Verbatim excerpt from linked `question_evidence` or reliable retrieved Course Brain chunk with decisive answer terms masked as `[_____]`, citing filename and sanitized page/section locator.
+  3. **Elimination Help (Rung 3):** Eliminates two clearly incorrect options while leaving the correct option plus one plausible distractor unmarked.
+- **Anti-Leak & Missing-Evidence Guard:** Deterministic safety checks + optional external auditor hook verify every rung for grounding and zero answer leaks. Unsafe drafts replace with safe generic cues (`replaced_safe_cue`) or disable cleanly (`unavailable`) when no reliable note is found—never inventing a passage and never penalizing unavailable rungs.
+- **Non-Stacking Partial Credit Policy:** Default preset **`Standard` (`1.00 / 0.75 / 0.50 / 0.25`)**, plus **`Gentle` (`1.00 / 0.85 / 0.65 / 0.40`)** and **`Strict` (`1.00 / 0.60 / 0.30 / 0.10`)**. Wrong/unanswered responses receive `0.00`. Credit uses **only the highest rung opened per question** (opening Rung 1 then Rung 2 caps credit at `0.50`, not stacked). Faculty can enable/disable hints and switch presets per quiz (`quiz_settings`). **Raw Score** (`attempts.score`) remains completely distinct from **Hint-Adjusted Score**.
+- **Optional Confidence & Server-Side Focus Timer:** Confidence (`Guess`, `Sure`, `Certain`) defaults to unset (`None`) and persists alongside `time_seconds`, max `hint_level`, and `awarded_credit` in `attempt_question_diagnostics`. Active timing tracks Focus Mode question visits via a testable clock (`time.monotonic` by default) and pauses automatically when navigating away or switching to Exam Sheet (explicitly documented as server-side rerun timing rather than client-browser idle detection). Individual confidence/timing signals display **only for the current student**, while Faculty Analytics receives strictly aggregate cohort metrics.
+
 ---
 
 ## Folder Structure
@@ -84,7 +93,8 @@ ai-quiz-generator/
 │   ├── knowledge_galaxy.py       # PCA 2D projection, coverage heatmap, duplicate clusters & Fill-This-Gap
 │   ├── evidence_service.py       # Normalized exact-substring quote verification, highlights & style examples
 │   ├── question_auditor.py       # 10-dimension weighted quality auditor (AI_AUDITED / RULE-BASED + blockers)
-│   └── grounded_generator.py     # Shared grounded generator, untrusted evidence prompts & 1-rewrite loop
+│   ├── grounded_generator.py     # Shared grounded generator, untrusted evidence prompts & 1-rewrite loop
+│   └── hint_service.py           # 3-rung grounded Hint Ladder, masking, anti-leak checks & Focus timer
 ├── views/
 │   ├── role_gate.py              # Welcome & Faculty/Student Portal selection gate
 │   ├── faculty_portal.py         # Faculty 8-section sidebar, Dr. Ananya Rao profile & LLM controls
@@ -157,7 +167,7 @@ Open `http://localhost:8501` in your browser, start at **Welcome to QuizForge AI
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
-Current verified run: **135 passed** across `14` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
+Current verified run: **140 passed** across `15` test modules (`tests/conftest.py` + `QUIZ_DB_PATH` temporary SQLite isolation per test).
 
 ---
 
